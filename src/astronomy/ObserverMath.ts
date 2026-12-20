@@ -1,15 +1,30 @@
 import {
+  Atmosphere,
   Body as AstroBody,
   Equator,
   Horizon,
   Observer,
   SearchAltitude,
+  SearchHourAngle,
   SearchRiseSet,
 } from 'astronomy-engine';
-import type { ObserverLocation, ObserverSkyData, TwilightStage } from '../app/types';
+import type {
+  DaylightNightSummary,
+  ObserverLocation,
+  ObserverSkyData,
+  TwilightStage,
+} from '../app/types';
 import { DEG2RAD, RAD2DEG } from '../app/constants';
 import { computeSolarIllumination } from './SolarPosition';
-import { getLocalDayStartUtc, getUtcOffsetHours, resolveTimeZone } from '../utils/timeZone';
+import {
+  formatLocalDateShort,
+  formatUtcOffsetString,
+  getLocalDayBoundsUtc,
+  getLocalDayStartUtc,
+  getTimeZoneShortName,
+  getUtcOffsetHours,
+  resolveTimeZone,
+} from '../utils/timeZone';
 
 /**
  * Classifies solar altitude (degrees) into standard astronomical twilight stages.
@@ -274,4 +289,193 @@ export function computeSolarPathForDeclination(
     pts.push({ solarHour: h, altitudeDeg: alt, azimuthDeg: az });
   }
   return pts;
+}
+
+/**
+ * Computes exact daylight & nighttime durations, sunrise, sunset, solar noon,
+ * solar declination, and maximum solar elevation for a geographical location
+ * over the entire local calendar date (correctly handling 23h/25h DST transitions,
+ * polar day / midnight sun, polar night with twilight classification, and elevation).
+ */
+export function computeDaylightNightSummary(
+  date: Date,
+  loc: ObserverLocation,
+  axialTiltOverrideDeg: number | null = null
+): DaylightNightSummary {
+  const tz = resolveTimeZone(loc.ianaTimeZone, loc.lonDeg);
+  const { localDateStr, dayStartUTC, dayEndUTC, totalDayMs } = getLocalDayBoundsUtc(date, tz);
+
+  const observerHeightM = Math.max(
+    -450,
+    Math.min(90_000, Number.isFinite(loc.elevationM) ? loc.elevationM : 0)
+  );
+  const obs = new Observer(loc.latDeg, loc.lonDeg, observerHeightM);
+
+  const diffFrom24Ms = Math.abs(totalDayMs - 86_400_000);
+  const isDstTransitionDay = diffFrom24Ms > 60_000;
+  const dstDayKind: DaylightNightSummary['dstDayKind'] =
+    totalDayMs < 86_000_000
+      ? 'short-23h'
+      : totalDayMs > 86_800_000
+        ? 'long-25h'
+        : isDstTransitionDay
+          ? 'dst-shifted'
+          : 'normal';
+
+  const dayMidUTC = new Date((dayStartUTC.getTime() + dayEndUTC.getTime()) / 2);
+  let solarNoonUTC: Date = dayMidUTC;
+  let maxElevationDeg = 0;
+  let noonGeomAltDeg = 0;
+  let noonDistAU = 1;
+
+  try {
+    let noonEv = SearchHourAngle(AstroBody.Sun, obs, 0, dayStartUTC, +1);
+    if (noonEv.time.date.getTime() > dayEndUTC.getTime()) {
+      const backEv = SearchHourAngle(AstroBody.Sun, obs, 0, dayEndUTC, -1);
+      if (
+        backEv.time.date.getTime() >= dayStartUTC.getTime() &&
+        backEv.time.date.getTime() <= dayEndUTC.getTime()
+      ) {
+        noonEv = backEv;
+      }
+    }
+    solarNoonUTC = noonEv.time.date;
+    const noonEq = Equator(AstroBody.Sun, solarNoonUTC, obs, true, true);
+    noonDistAU = noonEq.dist;
+    noonGeomAltDeg = Horizon(solarNoonUTC, obs, noonEq.ra, noonEq.dec).altitude;
+    maxElevationDeg = Horizon(solarNoonUTC, obs, noonEq.ra, noonEq.dec, 'normal').altitude;
+  } catch {
+    const solarMid = computeSolarIllumination(dayMidUTC, { axialTiltDeg: axialTiltOverrideDeg });
+    maxElevationDeg = 90 - Math.abs(loc.latDeg - solarMid.solarDeclinationDeg);
+    noonGeomAltDeg = maxElevationDeg;
+  }
+
+  const solarAtNoon = computeSolarIllumination(solarNoonUTC, {
+    axialTiltDeg: axialTiltOverrideDeg,
+  });
+  const solarDeclinationDeg = solarAtNoon.solarDeclinationDeg;
+
+  if (axialTiltOverrideDeg !== null) {
+    maxElevationDeg = 90 - Math.abs(loc.latDeg - solarDeclinationDeg);
+  }
+
+  let sunriseUTC: Date | null = null;
+  let sunsetUTC: Date | null = null;
+  let polarState: DaylightNightSummary['polarState'] = 'normal';
+  let twilightNote: string | null = null;
+  let daylightMs = 0;
+
+  if (axialTiltOverrideDeg === null) {
+    const collectEvents = (direction: 1 | -1) => {
+      const list: Array<{ ms: number; type: 'rise' | 'set'; date: Date }> = [];
+      let cursorMs = dayStartUTC.getTime();
+      const endMs = dayEndUTC.getTime();
+      for (let i = 0; i < 4 && cursorMs < endMs; i++) {
+        const remDays = (endMs - cursorMs) / 86_400_000;
+        const ev = SearchRiseSet(AstroBody.Sun, obs, direction, new Date(cursorMs), remDays, 0);
+        if (!ev) break;
+        const evMs = ev.date.getTime();
+        if (evMs > endMs) break;
+        list.push({ ms: evMs, type: direction === 1 ? 'rise' : 'set', date: ev.date });
+        cursorMs = evMs + 60_000;
+      }
+      return list;
+    };
+
+    try {
+      const rises = collectEvents(1);
+      const sets = collectEvents(-1);
+      const events = [...rises, ...sets].sort((a, b) => a.ms - b.ms);
+
+      if (events.length > 0) {
+        let isDay = events[0].type === 'set';
+        let prevMs = dayStartUTC.getTime();
+        for (const ev of events) {
+          if (isDay) {
+            daylightMs += Math.max(0, ev.ms - prevMs);
+          }
+          isDay = ev.type === 'rise';
+          prevMs = ev.ms;
+        }
+        if (isDay) {
+          daylightMs += Math.max(0, dayEndUTC.getTime() - prevMs);
+        }
+
+        sunriseUTC = rises[0]?.date ?? null;
+        sunsetUTC = sets[0]?.date ?? null;
+        polarState = 'normal';
+      } else {
+        // Zero horizon crossings on this local calendar date -> Polar Day or Polar Night
+        const atmosDensity = Atmosphere(observerHeightM).density;
+        const solarSemiDiamDeg = Math.asin(0.00465047 / Math.max(0.5, noonDistAU)) * RAD2DEG;
+        const upperLimbCorrected =
+          noonGeomAltDeg + solarSemiDiamDeg + (34 / 60) * atmosDensity;
+
+        if (upperLimbCorrected >= 0) {
+          polarState = 'polar-day';
+          daylightMs = totalDayMs;
+        } else {
+          polarState = 'polar-night';
+          daylightMs = 0;
+          if (noonGeomAltDeg > -6) {
+            twilightNote = `Civil twilight peak (max sun ${maxElevationDeg.toFixed(1)}°)`;
+          } else if (noonGeomAltDeg > -12) {
+            twilightNote = `Nautical twilight peak (max sun ${maxElevationDeg.toFixed(1)}°)`;
+          } else if (noonGeomAltDeg > -18) {
+            twilightNote = `Astronomical twilight peak (max sun ${maxElevationDeg.toFixed(1)}°)`;
+          } else {
+            twilightNote = 'Continuous darkness (no twilight)';
+          }
+        }
+      }
+    } catch {
+      const analyticHrs = computeDaylightHoursAnalytic(loc.latDeg, solarDeclinationDeg, -0.833);
+      daylightMs = (analyticHrs / 24) * totalDayMs;
+      if (analyticHrs >= 24) polarState = 'polar-day';
+      else if (analyticHrs <= 0) polarState = 'polar-night';
+    }
+  } else {
+    const analyticHrs = computeDaylightHoursAnalytic(loc.latDeg, solarDeclinationDeg, -0.833);
+    daylightMs = (analyticHrs / 24) * totalDayMs;
+    if (analyticHrs >= 24) polarState = 'polar-day';
+    else if (analyticHrs <= 0) polarState = 'polar-night';
+  }
+
+  daylightMs = Math.max(0, Math.min(totalDayMs, daylightMs));
+  const nightMs = Math.max(0, totalDayMs - daylightMs);
+
+  const totalDaySeconds = Math.max(1, Math.round(totalDayMs / 1000));
+  const daylightSeconds = Math.max(0, Math.min(totalDaySeconds, Math.round(daylightMs / 1000)));
+  const nightSeconds = totalDaySeconds - daylightSeconds;
+
+  const daylightPercent = (daylightSeconds / totalDaySeconds) * 100;
+  const nightPercent = 100 - daylightPercent;
+
+  return {
+    localDateStr,
+    localDateDisplay: formatLocalDateShort(solarNoonUTC, tz),
+    timeZone: tz,
+    timeZoneShort: getTimeZoneShortName(solarNoonUTC, tz),
+    utcOffsetLabel: formatUtcOffsetString(solarNoonUTC, tz),
+    dayStartUTC,
+    dayEndUTC,
+    totalDayMs,
+    daylightMs,
+    nightMs,
+    daylightSeconds,
+    nightSeconds,
+    totalDaySeconds,
+    daylightPercent,
+    nightPercent,
+    isDstTransitionDay,
+    dstDayKind,
+    polarState,
+    twilightNote,
+    sunriseUTC,
+    sunsetUTC,
+    solarNoonUTC,
+    solarDeclinationDeg,
+    maxElevationDeg,
+    isHypotheticalTilt: axialTiltOverrideDeg !== null,
+  };
 }

@@ -176,6 +176,34 @@ export interface ObserverSkyData {
   }>;
 }
 
+export interface DaylightNightSummary {
+  localDateStr: string;
+  localDateDisplay: string;
+  timeZone: string;
+  timeZoneShort: string;
+  utcOffsetLabel: string;
+  dayStartUTC: Date;
+  dayEndUTC: Date;
+  totalDayMs: number;
+  daylightMs: number;
+  nightMs: number;
+  daylightSeconds: number;
+  nightSeconds: number;
+  totalDaySeconds: number;
+  daylightPercent: number;
+  nightPercent: number;
+  isDstTransitionDay: boolean;
+  dstDayKind: 'normal' | 'short-23h' | 'long-25h' | 'dst-shifted';
+  polarState: 'normal' | 'polar-day' | 'polar-night';
+  twilightNote: string | null;
+  sunriseUTC: Date | null;
+  sunsetUTC: Date | null;
+  solarNoonUTC: Date | null;
+  solarDeclinationDeg: number;
+  maxElevationDeg: number;
+  isHypotheticalTilt: boolean;
+}
+
 export interface LunarData {
   geocentricPosKm: Vec3; // J2000 Ecliptic
   distanceKm: number;

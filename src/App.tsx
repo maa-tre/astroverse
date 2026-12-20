@@ -36,6 +36,7 @@ import { DataGraphsView } from './components/DataGraphsView';
 import { CompactTimeControl } from './components/CompactTimeControl';
 import { CollapsiblePanel } from './components/CollapsiblePanel';
 import { BottomSheet, type SheetSnap } from './components/BottomSheet';
+import { DaylightNightBar } from './components/DaylightNightBar';
 import { clearSavedLocation, loadSavedLocation, saveLocation } from './utils/geocoding';
 
 const DEFAULT_OVERRIDES: ExperimentOverrides = {
@@ -518,6 +519,14 @@ export default function App() {
           {/* Solar System / Earth / Observer / Seasons / Data */}
           {showSolarEngine && (
             <div className="flex-1 min-h-0 flex flex-col relative overflow-hidden">
+              {(section === 'earth' || section === 'observer') && !showOverlayModal && (
+                <DaylightNightBar
+                  date={activeDate}
+                  location={observer}
+                  tiltOverrideDeg={overrides.axialTiltDeg}
+                />
+              )}
+
               <div className="flex-1 min-h-0 flex relative overflow-hidden">
                 {/* 3D Canvas Container */}
                 <div className="flex-1 min-w-0 min-h-0 relative overflow-hidden">

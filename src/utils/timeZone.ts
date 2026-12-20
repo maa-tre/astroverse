@@ -161,6 +161,95 @@ export function getLocalDayStartUtc(date: Date, ianaTimeZone: string): Date {
   return localDateTimeToUtc(dStr, '00:00', ianaTimeZone) ?? new Date(date);
 }
 
+export function formatLocalTimeHMS(date: Date | null, ianaTimeZone: string): string {
+  if (!date || Number.isNaN(date.getTime())) return '—';
+  const parts = new Intl.DateTimeFormat('en-GB', {
+    timeZone: ianaTimeZone,
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hour12: false,
+  }).formatToParts(date);
+  let h = parts.find((p) => p.type === 'hour')?.value ?? '00';
+  if (h === '24') h = '00';
+  const m = parts.find((p) => p.type === 'minute')?.value ?? '00';
+  const s = parts.find((p) => p.type === 'second')?.value ?? '00';
+  return `${h}:${m}:${s}`;
+}
+
+export function getTimeZoneShortName(date: Date, ianaTimeZone: string): string {
+  try {
+    const parts = new Intl.DateTimeFormat('en-US', {
+      timeZone: ianaTimeZone,
+      timeZoneName: 'short',
+    }).formatToParts(date);
+    return parts.find((p) => p.type === 'timeZoneName')?.value ?? ianaTimeZone;
+  } catch {
+    return ianaTimeZone;
+  }
+}
+
+export function formatLocalDateShort(date: Date, ianaTimeZone: string): string {
+  return new Intl.DateTimeFormat('en-GB', {
+    timeZone: ianaTimeZone,
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+  }).format(date);
+}
+
+/**
+ * Returns exact UTC [start, end) instants of the local calendar date containing `date`,
+ * properly accounting for 23h/25h DST transitions (including midnight spring-forward jumps).
+ */
+export function getLocalDayBoundsUtc(
+  date: Date,
+  ianaTimeZone: string
+): { localDateStr: string; dayStartUTC: Date; dayEndUTC: Date; totalDayMs: number } {
+  const resolveStartOfCalendarDate = (dStr: string): Date => {
+    const midnight = localDateTimeToUtc(dStr, '00:00', ianaTimeZone);
+    if (midnight && formatLocalDateInput(midnight, ianaTimeZone) === dStr) {
+      return midnight;
+    }
+    // Midnight did not exist due to a 00:00 -> 01:00 spring-forward jump
+    const oneAm = localDateTimeToUtc(dStr, '01:00', ianaTimeZone);
+    if (oneAm && formatLocalDateInput(oneAm, ianaTimeZone) === dStr) {
+      return oneAm;
+    }
+    return midnight ?? new Date(date);
+  };
+
+  const localDateStr = formatLocalDateInput(date, ianaTimeZone);
+  const [y, m, d] = localDateStr.split('-').map(Number);
+  const nextCal = new Date(Date.UTC(y, (m || 1) - 1, (d || 1) + 1, 12, 0, 0));
+  const nextDateStr = `${nextCal.getUTCFullYear()}-${String(nextCal.getUTCMonth() + 1).padStart(2, '0')}-${String(nextCal.getUTCDate()).padStart(2, '0')}`;
+
+  const dayStartUTC = resolveStartOfCalendarDate(localDateStr);
+  const dayEndUTC = resolveStartOfCalendarDate(nextDateStr);
+  const totalDayMs = Math.max(3600_000, dayEndUTC.getTime() - dayStartUTC.getTime());
+
+  return { localDateStr, dayStartUTC, dayEndUTC, totalDayMs };
+}
+
+export function formatDurationHMS(totalSeconds: number): string {
+  const clamped = Math.max(0, Math.round(totalSeconds));
+  const h = Math.floor(clamped / 3600);
+  const m = Math.floor((clamped % 3600) / 60);
+  const s = clamped % 60;
+  return `${h}h ${String(m).padStart(2, '0')}m ${String(s).padStart(2, '0')}s`;
+}
+
+export function formatDurationVerbose(totalSeconds: number): string {
+  const clamped = Math.max(0, Math.round(totalSeconds));
+  const h = Math.floor(clamped / 3600);
+  const m = Math.floor((clamped % 3600) / 60);
+  const s = clamped % 60;
+  const hUnit = h === 1 ? 'Hour' : 'Hours';
+  const mUnit = m === 1 ? 'Minute' : 'Minutes';
+  const sUnit = s === 1 ? 'Second' : 'Seconds';
+  return `${h} ${hUnit} · ${String(m).padStart(2, '0')} ${mUnit} · ${String(s).padStart(2, '0')} ${sUnit}`;
+}
+
 export function getCompassDirection(azimuthDeg: number): string {
   const dirs = [
     'North',
