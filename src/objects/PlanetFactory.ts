@@ -205,8 +205,14 @@ export interface EarthRig {
   observerPin: THREE.Group;
   subsolarPin: THREE.Group;
   eclipseRayGroup: THREE.Group;
+  highlightedLatLine: THREE.Line;
+  subsolarLatLine: THREE.Line;
+  localEclipticRing: THREE.Group;
+  sunlightVectorGroup: THREE.Group;
   updateTiltArc: (obliquityDeg: number, ncpThree: THREE.Vector3) => void;
   updateReferenceCircles: (obliquityDeg: number) => void;
+  updateHighlightedLat: (latDeg: number | null) => void;
+  updateSubsolarLat: (latDeg: number) => void;
 }
 
 export function createEarthRig(quality: QualityLevel, maxAniso: number): EarthRig {
@@ -479,6 +485,83 @@ export function createEarthRig(quality: QualityLevel, maxAniso: number): EarthRi
   const eclipseRayGroup = new THREE.Group();
   scaleGroup.add(eclipseRayGroup);
 
+  // Interactive highlighted latitude parallel (clicked from Daylight vs Latitude graph)
+  const highlightedLatLine = buildLatitudeCircle(0, 1.0155, 0x22d3ee, 0.96, 220);
+  highlightedLatLine.visible = false;
+  highlightedLatLine.renderOrder = 6;
+  spinGroup.add(highlightedLatLine);
+
+  // Subsolar latitude parallel (exact declination latitude where overhead Sun passes)
+  const subsolarLatLine = buildLatitudeCircle(0, 1.013, 0xfbbf24, 0.65, 192);
+  subsolarLatLine.visible = false;
+  subsolarLatLine.renderOrder = 5;
+  spinGroup.add(subsolarLatLine);
+
+  // Local Ecliptic Plane ring around Earth (for isolated Daylight Visualization mode)
+  const localEclipticRing = new THREE.Group();
+  const eclRingDisc = new THREE.Mesh(
+    new THREE.RingGeometry(1.42, 2.15, 128),
+    new THREE.MeshBasicMaterial({
+      color: 0xf59e0b,
+      side: THREE.DoubleSide,
+      transparent: true,
+      opacity: 0.08,
+      depthWrite: false,
+    })
+  );
+  eclRingDisc.rotation.x = -Math.PI / 2;
+  const eclOuterPts: THREE.Vector3[] = [];
+  for (let i = 0; i <= 128; i++) {
+    const a = (i / 128) * Math.PI * 2;
+    eclOuterPts.push(new THREE.Vector3(Math.cos(a) * 2.15, 0, Math.sin(a) * 2.15));
+  }
+  const eclOuterLine = new THREE.Line(
+    new THREE.BufferGeometry().setFromPoints(eclOuterPts),
+    new THREE.LineBasicMaterial({ color: 0xf59e0b, transparent: true, opacity: 0.36, depthWrite: false })
+  );
+  localEclipticRing.add(eclRingDisc, eclOuterLine);
+  localEclipticRing.visible = false;
+  scaleGroup.add(localEclipticRing);
+
+  // Parallel incoming sunlight rays pointing FROM Sun direction TOWARD Earth (-Y when aligned to sunDirVec)
+  const sunlightVectorGroup = new THREE.Group();
+  const rayOffsets = [
+    new THREE.Vector3(0, 0, 0),
+    new THREE.Vector3(0.48, 0, 0),
+    new THREE.Vector3(-0.48, 0, 0),
+  ];
+  for (let idx = 0; idx < rayOffsets.length; idx++) {
+    const off = rayOffsets[idx];
+    const startY = idx === 0 ? 2.18 : 1.98;
+    const endY = idx === 0 ? 1.24 : 1.18;
+    const shaft = new THREE.Line(
+      new THREE.BufferGeometry().setFromPoints([
+        new THREE.Vector3(off.x, startY, off.z),
+        new THREE.Vector3(off.x, endY + 0.06, off.z),
+      ]),
+      new THREE.LineBasicMaterial({
+        color: 0xfbbf24,
+        transparent: true,
+        opacity: idx === 0 ? 0.85 : 0.48,
+        depthWrite: false,
+      })
+    );
+    const tip = new THREE.Mesh(
+      new THREE.ConeGeometry(idx === 0 ? 0.038 : 0.028, idx === 0 ? 0.11 : 0.085, 14),
+      new THREE.MeshBasicMaterial({
+        color: 0xfde68a,
+        transparent: true,
+        opacity: idx === 0 ? 0.92 : 0.65,
+        depthWrite: false,
+      })
+    );
+    tip.rotation.z = Math.PI; // points toward -Y (into Earth)
+    tip.position.set(off.x, endY, off.z);
+    sunlightVectorGroup.add(shaft, tip);
+  }
+  sunlightVectorGroup.visible = false;
+  scaleGroup.add(sunlightVectorGroup);
+
   const updateTiltArc = (obliquityDeg: number, ncpThree: THREE.Vector3) => {
     const up = new THREE.Vector3(0, 1, 0);
     const n = ncpThree.clone().normalize();
@@ -530,6 +613,26 @@ export function createEarthRig(quality: QualityLevel, maxAniso: number): EarthRi
     updateLatitudeCircleGeometry(antarcticCircleLine, -(90 - safeObl), circleRadius);
   };
 
+  let lastHighlightLat = NaN;
+  const updateHighlightedLat = (latDeg: number | null) => {
+    if (latDeg === null) {
+      highlightedLatLine.visible = false;
+      lastHighlightLat = NaN;
+      return;
+    }
+    highlightedLatLine.visible = true;
+    if (Math.abs(latDeg - lastHighlightLat) < 0.02) return;
+    lastHighlightLat = latDeg;
+    updateLatitudeCircleGeometry(highlightedLatLine, latDeg, 1.0155, 220);
+  };
+
+  let lastSubsolarLat = NaN;
+  const updateSubsolarLat = (latDeg: number) => {
+    if (Math.abs(latDeg - lastSubsolarLat) < 0.01) return;
+    lastSubsolarLat = latDeg;
+    updateLatitudeCircleGeometry(subsolarLatLine, latDeg, 1.013, 192);
+  };
+
   return {
     root,
     tiltGroup,
@@ -559,8 +662,14 @@ export function createEarthRig(quality: QualityLevel, maxAniso: number): EarthRi
     observerPin,
     subsolarPin,
     eclipseRayGroup,
+    highlightedLatLine,
+    subsolarLatLine,
+    localEclipticRing,
+    sunlightVectorGroup,
     updateTiltArc,
     updateReferenceCircles,
+    updateHighlightedLat,
+    updateSubsolarLat,
   };
 }
 

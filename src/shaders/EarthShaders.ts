@@ -56,6 +56,12 @@ export function createEarthSurfaceMaterial(textures: {
       uTerminatorHighlight: { value: 0.0 },
       uNormalStrength: { value: 0.75 },
       uUseRealMaps: { value: textures.normalMap ? 1.0 : 0.0 },
+      uShowDaylightOverlay: { value: 0.0 },
+      uShowTwilightBands: { value: 0.0 },
+      uShowPolarShade: { value: 0.0 },
+      uSolarDecRad: { value: 0.0 },
+      uHighlightLatDeg: { value: 0.0 },
+      uHasHighlightLat: { value: 0.0 },
     },
     vertexShader: /* glsl */ `
       #include <common>
@@ -65,9 +71,11 @@ export function createEarthSurfaceMaterial(textures: {
       varying vec3 vWorldTangent;
       varying vec3 vWorldBitangent;
       varying vec3 vWorldPos;
+      varying float vLatRad;
 
       void main() {
         vUv = uv;
+        vLatRad = asin(clamp(normalize(position).y, -1.0, 1.0));
         vec4 worldPos = modelMatrix * vec4(position, 1.0);
         vWorldPos = worldPos.xyz;
 
@@ -107,12 +115,19 @@ export function createEarthSurfaceMaterial(textures: {
       uniform float uTerminatorHighlight;
       uniform float uNormalStrength;
       uniform float uUseRealMaps;
+      uniform float uShowDaylightOverlay;
+      uniform float uShowTwilightBands;
+      uniform float uShowPolarShade;
+      uniform float uSolarDecRad;
+      uniform float uHighlightLatDeg;
+      uniform float uHasHighlightLat;
 
       varying vec2 vUv;
       varying vec3 vWorldNormal;
       varying vec3 vWorldTangent;
       varying vec3 vWorldBitangent;
       varying vec3 vWorldPos;
+      varying float vLatRad;
 
       // Subtle filmic S-curve matching orbital photography contrast
       vec3 filmicToneMap(vec3 x) {
@@ -253,8 +268,53 @@ export function createEarthSurfaceMaterial(textures: {
 
         // Subtle terminator guide contour when explicitly enabled
         if (uTerminatorHighlight > 0.5) {
-          float termLine = exp(-pow(macroNdl / 0.010, 2.0));
-          colorLinear += vec3(0.96, 0.62, 0.18) * termLine * 0.22;
+          float termLine = exp(-pow((macroNdl + 0.0145) / 0.011, 2.0));
+          colorLinear += vec3(0.98, 0.66, 0.20) * termLine * 0.28;
+        }
+
+        // Translucent Daylight Distribution Overlay (preserves Blue Marble geography underneath)
+        if (uShowDaylightOverlay > 0.5) {
+          float sunlitRegion = smoothstep(-0.025, 0.035, macroNdl);
+          float darkRegion = 1.0 - sunlitRegion;
+          // Warm golden-sky solar tint on sunlit face + readable deep cobalt night-geography lift
+          colorLinear += vec3(0.085, 0.068, 0.018) * sunlitRegion;
+          colorLinear += (albedo * 0.055 + vec3(0.010, 0.026, 0.068)) * darkRegion;
+        }
+
+        // Physical Civil (-6°), Nautical (-12°), and Astronomical (-18°) Twilight Zones
+        if (uShowTwilightBands > 0.5) {
+          float civilZone = smoothstep(-0.115, -0.095, macroNdl) * smoothstep(0.005, -0.020, macroNdl);
+          float nautZone  = smoothstep(-0.218, -0.198, macroNdl) * smoothstep(-0.095, -0.115, macroNdl);
+          float astroZone = smoothstep(-0.319, -0.299, macroNdl) * smoothstep(-0.198, -0.218, macroNdl);
+          colorLinear += vec3(0.92, 0.44, 0.16) * civilZone * 0.14;
+          colorLinear += vec3(0.18, 0.44, 0.88) * nautZone * 0.12;
+          colorLinear += vec3(0.14, 0.20, 0.52) * astroZone * 0.10;
+          // Delicate iso-depression boundary hairlines at -6°, -12°, -18°
+          float b6  = exp(-pow((macroNdl + 0.1045) / 0.007, 2.0));
+          float b12 = exp(-pow((macroNdl + 0.2079) / 0.007, 2.0));
+          float b18 = exp(-pow((macroNdl + 0.3090) / 0.007, 2.0));
+          colorLinear += vec3(0.96, 0.62, 0.28) * b6 * 0.18;
+          colorLinear += vec3(0.38, 0.68, 0.98) * b12 * 0.15;
+          colorLinear += vec3(0.45, 0.52, 0.95) * b18 * 0.12;
+        }
+
+        // Date-specific Polar Day / Polar Night cap shading (|lat| >= 90° - |declination|)
+        if (uShowPolarShade > 0.5 && abs(uSolarDecRad) > 0.006) {
+          float polarLimit = 1.5707963 - abs(uSolarDecRad);
+          float inPolarCap = smoothstep(polarLimit - 0.012, polarLimit + 0.012, abs(vLatRad));
+          float isSummerPole = step(0.0, vLatRad * uSolarDecRad);
+          colorLinear += mix(
+            vec3(0.015, 0.032, 0.115),
+            vec3(0.14, 0.10, 0.025),
+            isSummerPole
+          ) * inPolarCap * 0.62;
+        }
+
+        // Interactive Latitude Highlight Band (clicked on Graph A)
+        if (uHasHighlightLat > 0.5) {
+          float latDeg = vLatRad * 57.2957795;
+          float latGlow = exp(-pow((latDeg - uHighlightLatDeg) / 0.48, 2.0));
+          colorLinear += vec3(0.16, 0.88, 1.0) * latGlow * 0.75;
         }
 
         // Convert linear scene light through filmic curve to display sRGB

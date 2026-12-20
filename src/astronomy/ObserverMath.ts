@@ -9,12 +9,17 @@ import {
   SearchRiseSet,
 } from 'astronomy-engine';
 import type {
+  AnnualDaylightPoint,
   DaylightNightSummary,
+  HemisphereTrend,
+  HemisphericDaylightStats,
+  LatitudeDaylightPoint,
   ObserverLocation,
   ObserverSkyData,
   TwilightStage,
 } from '../app/types';
 import { DEG2RAD, RAD2DEG } from '../app/constants';
+import { computeEarthOrientation } from './EarthOrientation';
 import { computeSolarIllumination } from './SolarPosition';
 import {
   formatLocalDateShort,
@@ -478,4 +483,164 @@ export function computeDaylightNightSummary(
     maxElevationDeg,
     isHypotheticalTilt: axialTiltOverrideDeg !== null,
   };
+}
+
+function integrateHemisphereAverages(decDeg: number): {
+  northAvgHours: number;
+  southAvgHours: number;
+  northSunlitPctGeom: number;
+  southSunlitPctGeom: number;
+  northSunlitPctRefracted: number;
+  southSunlitPctRefracted: number;
+} {
+  // Spherical area element dA = cos(φ) dφ -> 180 midpoint strips per hemisphere (0.5° step)
+  const steps = 180;
+  const dLat = 90 / steps;
+  let weightSum = 0;
+  let nHrsSum = 0;
+  let sHrsSum = 0;
+  let nGeomSum = 0;
+  let sGeomSum = 0;
+  let nRefrSum = 0;
+  let sRefrSum = 0;
+
+  for (let i = 0; i < steps; i++) {
+    const lat = (i + 0.5) * dLat;
+    const w = Math.cos(lat * DEG2RAD);
+    weightSum += w;
+
+    const nRefrHrs = computeDaylightHoursAnalytic(lat, decDeg, -0.833);
+    const sRefrHrs = computeDaylightHoursAnalytic(-lat, decDeg, -0.833);
+    nHrsSum += nRefrHrs * w;
+    sHrsSum += sRefrHrs * w;
+
+    nRefrSum += (nRefrHrs / 24) * w;
+    sRefrSum += (sRefrHrs / 24) * w;
+
+    nGeomSum += (computeDaylightHoursAnalytic(lat, decDeg, 0.0) / 24) * w;
+    sGeomSum += (computeDaylightHoursAnalytic(-lat, decDeg, 0.0) / 24) * w;
+  }
+
+  return {
+    northAvgHours: nHrsSum / weightSum,
+    southAvgHours: sHrsSum / weightSum,
+    northSunlitPctGeom: (nGeomSum / weightSum) * 100,
+    southSunlitPctGeom: (sGeomSum / weightSum) * 100,
+    northSunlitPctRefracted: (nRefrSum / weightSum) * 100,
+    southSunlitPctRefracted: (sRefrSum / weightSum) * 100,
+  };
+}
+
+function classifyTrend(rateMinPerDay: number): HemisphereTrend {
+  if (Math.abs(rateMinPerDay) < 0.08) return 'turning-point';
+  return rateMinPerDay > 0 ? 'increasing' : 'decreasing';
+}
+
+/**
+ * Computes area-weighted Northern & Southern Hemisphere daily average daylight hours,
+ * seasonal rate of change (±12h central difference), and instantaneous illuminated
+ * hemisphere surface fractions driven by the astronomical solar declination.
+ */
+export function computeHemisphericDaylightStats(
+  date: Date,
+  axialTiltOverrideDeg: number | null = null
+): HemisphericDaylightStats {
+  const solarNow = computeSolarIllumination(date, { axialTiltDeg: axialTiltOverrideDeg });
+  const orientNow = computeEarthOrientation(date, axialTiltOverrideDeg);
+  const effectiveObliquityDeg =
+    axialTiltOverrideDeg !== null ? axialTiltOverrideDeg : orientNow.trueObliquityDeg;
+
+  const nowAvg = integrateHemisphereAverages(solarNow.solarDeclinationDeg);
+
+  const halfDayMs = 12 * 3600_000;
+  const solarMinus = computeSolarIllumination(new Date(date.getTime() - halfDayMs), {
+    axialTiltDeg: axialTiltOverrideDeg,
+  });
+  const solarPlus = computeSolarIllumination(new Date(date.getTime() + halfDayMs), {
+    axialTiltDeg: axialTiltOverrideDeg,
+  });
+  const minusAvg = integrateHemisphereAverages(solarMinus.solarDeclinationDeg);
+  const plusAvg = integrateHemisphereAverages(solarPlus.solarDeclinationDeg);
+
+  const northRateMinPerDay = (plusAvg.northAvgHours - minusAvg.northAvgHours) * 60;
+  const southRateMinPerDay = (plusAvg.southAvgHours - minusAvg.southAvgHours) * 60;
+
+  const polarCircleLatDeg = Math.max(0, 90 - Math.abs(solarNow.solarDeclinationDeg));
+  const northPoleHrs = computeDaylightHoursAnalytic(89.9, solarNow.solarDeclinationDeg, -0.833);
+  const southPoleHrs = computeDaylightHoursAnalytic(-89.9, solarNow.solarDeclinationDeg, -0.833);
+
+  return {
+    northAvgHours: nowAvg.northAvgHours,
+    southAvgHours: nowAvg.southAvgHours,
+    northTrend: classifyTrend(northRateMinPerDay),
+    southTrend: classifyTrend(southRateMinPerDay),
+    northRateMinPerDay,
+    southRateMinPerDay,
+    northSunlitPctGeom: nowAvg.northSunlitPctGeom,
+    southSunlitPctGeom: nowAvg.southSunlitPctGeom,
+    northSunlitPctRefracted: nowAvg.northSunlitPctRefracted,
+    southSunlitPctRefracted: nowAvg.southSunlitPctRefracted,
+    solarDeclinationDeg: solarNow.solarDeclinationDeg,
+    effectiveObliquityDeg,
+    polarCircleLatDeg,
+    northPolarStatus:
+      northPoleHrs >= 23.99 ? 'polar-day' : northPoleHrs <= 0.01 ? 'polar-night' : 'normal',
+    southPolarStatus:
+      southPoleHrs >= 23.99 ? 'polar-day' : southPoleHrs <= 0.01 ? 'polar-night' : 'normal',
+  };
+}
+
+/**
+ * Samples daylight duration across latitudes from -90°S to +90°N for the given instant.
+ */
+export function computeLatitudeDaylightProfile(
+  date: Date,
+  axialTiltOverrideDeg: number | null = null,
+  stepDeg = 2
+): LatitudeDaylightPoint[] {
+  const solar = computeSolarIllumination(date, { axialTiltDeg: axialTiltOverrideDeg });
+  const dec = solar.solarDeclinationDeg;
+  const pts: LatitudeDaylightPoint[] = [];
+
+  for (let lat = -90; lat <= 90; lat += stepDeg) {
+    const daylightHours = computeDaylightHoursAnalytic(lat, dec, -0.833);
+    const polarState: LatitudeDaylightPoint['polarState'] =
+      daylightHours >= 23.99 ? 'polar-day' : daylightHours <= 0.01 ? 'polar-night' : 'normal';
+    pts.push({
+      latDeg: lat,
+      daylightHours,
+      nightHours: Math.max(0, 24 - daylightHours),
+      polarState,
+    });
+  }
+  return pts;
+}
+
+/**
+ * Samples annual daily daylight hours across the given calendar year for a specific latitude.
+ */
+export function computeAnnualLocationDaylightCurve(
+  year: number,
+  latDeg: number,
+  axialTiltOverrideDeg: number | null = null
+): AnnualDaylightPoint[] {
+  const startMs = Date.UTC(year, 0, 1, 12, 0, 0);
+  const endMs = Date.UTC(year + 1, 0, 1, 12, 0, 0);
+  const totalDays = Math.round((endMs - startMs) / 86_400_000);
+  const pts: AnnualDaylightPoint[] = [];
+
+  for (let d = 0; d <= totalDays; d += 2) {
+    const dayIdx = Math.min(totalDays, d);
+    const ms = startMs + dayIdx * 86_400_000;
+    const solar = computeSolarIllumination(new Date(ms), { axialTiltDeg: axialTiltOverrideDeg });
+    const daylightHours = computeDaylightHoursAnalytic(latDeg, solar.solarDeclinationDeg, -0.833);
+    pts.push({
+      dayOfYear: dayIdx,
+      dateMs: ms,
+      daylightHours,
+      nightHours: Math.max(0, 24 - daylightHours),
+      solarDeclinationDeg: solar.solarDeclinationDeg,
+    });
+  }
+  return pts;
 }

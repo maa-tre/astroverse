@@ -18,6 +18,7 @@ export type AppSection =
   | 'combined-sky'
   | 'solar-system'
   | 'earth'
+  | 'daylight'
   | 'seasons'
   | 'moon'
   | 'observer'
@@ -39,6 +40,8 @@ export type CameraPreset =
   | 'earth-orbit'
   | 'earth-moon'
   | 'earth-focus'
+  | 'earth-day-side'
+  | 'earth-night-side'
   | 'earth-north-pole'
   | 'earth-south-pole'
   | 'earth-tilt-side'
@@ -202,6 +205,52 @@ export interface DaylightNightSummary {
   solarDeclinationDeg: number;
   maxElevationDeg: number;
   isHypotheticalTilt: boolean;
+}
+
+export interface DaylightVizSettings {
+  daylightOverlay: boolean;
+  twilightBands: boolean;
+  polarShading: boolean;
+  subsolarLatLine: boolean;
+  watchMoveActive: boolean;
+  highlightedLatDeg: number | null;
+}
+
+export type HemisphereTrend = 'increasing' | 'decreasing' | 'turning-point';
+
+export interface HemisphericDaylightStats {
+  northAvgHours: number;
+  southAvgHours: number;
+  northTrend: HemisphereTrend;
+  southTrend: HemisphereTrend;
+  northRateMinPerDay: number;
+  southRateMinPerDay: number;
+  /** Instantaneous percentage of hemisphere surface currently sunlit (geometric 0° terminator) */
+  northSunlitPctGeom: number;
+  southSunlitPctGeom: number;
+  /** Instantaneous percentage of hemisphere surface above -0.833° horizon */
+  northSunlitPctRefracted: number;
+  southSunlitPctRefracted: number;
+  solarDeclinationDeg: number;
+  effectiveObliquityDeg: number;
+  polarCircleLatDeg: number;
+  northPolarStatus: 'polar-day' | 'polar-night' | 'normal';
+  southPolarStatus: 'polar-day' | 'polar-night' | 'normal';
+}
+
+export interface LatitudeDaylightPoint {
+  latDeg: number;
+  daylightHours: number;
+  nightHours: number;
+  polarState: 'normal' | 'polar-day' | 'polar-night';
+}
+
+export interface AnnualDaylightPoint {
+  dayOfYear: number;
+  dateMs: number;
+  daylightHours: number;
+  nightHours: number;
+  solarDeclinationDeg: number;
 }
 
 export interface LunarData {

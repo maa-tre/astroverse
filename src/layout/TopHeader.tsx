@@ -20,6 +20,7 @@ const SECTION_TITLES: Record<AppSection, string> = {
   'combined-sky': 'Combined Sky',
   'solar-system': 'Solar System',
   earth: 'Earth',
+  daylight: 'Daylight Visualization',
   moon: 'Earth–Moon',
   seasons: 'Seasons',
   observer: 'Observer',
@@ -40,6 +41,7 @@ export function TopHeader({
   const showSolarInspector =
     section === 'solar-system' ||
     section === 'earth' ||
+    section === 'daylight' ||
     section === 'moon' ||
     section === 'observer';
   const showSkyControls =

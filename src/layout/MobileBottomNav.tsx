@@ -9,6 +9,7 @@ interface MobileBottomNavProps {
 }
 
 const SECONDARY_SECTIONS: AppSection[] = [
+  'daylight',
   'combined-sky',
   'solar-system',
   'seasons',

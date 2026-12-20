@@ -6,6 +6,7 @@ import {
   Info,
   Orbit,
   Sparkles,
+  Sunrise,
 } from 'lucide-react';
 import type { AppSection, QualityLevel } from '../app/types';
 import { BottomSheet } from '../components/BottomSheet';
@@ -25,6 +26,12 @@ const MENU_ITEMS: Array<{
   desc: string;
   icon: typeof Orbit;
 }> = [
+  {
+    id: 'daylight',
+    title: 'Daylight Visualization',
+    desc: 'Seasonal illumination, terminator, and hemispheric daylight',
+    icon: Sunrise,
+  },
   {
     id: 'combined-sky',
     title: 'Combined Sky',

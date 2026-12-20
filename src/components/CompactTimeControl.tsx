@@ -53,7 +53,10 @@ const CAMERA_PRESETS: Array<{ id: CameraPreset; label: string }> = [
   { id: 'earth-orbit', label: 'Earth Orbit' },
   { id: 'earth-focus', label: 'Earth' },
   { id: 'earth-tilt-side', label: 'Tilt Side' },
+  { id: 'earth-day-side', label: 'Daylit' },
+  { id: 'earth-night-side', label: 'Night' },
   { id: 'earth-north-pole', label: 'N. Pole' },
+  { id: 'earth-south-pole', label: 'S. Pole' },
   { id: 'earth-moon', label: 'Moon' },
   { id: 'ecliptic-edge', label: 'Ecliptic' },
 ];
@@ -95,6 +98,7 @@ export function CompactTimeControl({
   const juneSolstice = events.find((e) => e.id.includes('june') || e.shortLabel.toLowerCase().includes('jun'));
   const decSolstice = events.find((e) => e.id.includes('dec') || e.shortLabel.toLowerCase().includes('dec'));
   const marchEquinox = events.find((e) => e.id.includes('mar') || e.shortLabel.toLowerCase().includes('mar'));
+  const sepEquinox = events.find((e) => e.id.includes('sep') || e.shortLabel.toLowerCase().includes('sep'));
 
   return (
     <div className="shrink-0 w-full bg-[#070b12] border-t border-slate-800/90 z-20">
@@ -175,6 +179,22 @@ export function CompactTimeControl({
               </button>
               <button
                 type="button"
+                onClick={() => onStepMs(-30 * 86_400_000)}
+                title="Step back 1 month"
+                className="h-7 px-1.5 rounded-md text-[10.5px] font-mono-tabular text-slate-300 border border-slate-700/70 hover:bg-slate-800 whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                -1mo
+              </button>
+              <button
+                type="button"
+                onClick={() => onStepMs(-86_400_000)}
+                title="Step back 1 day"
+                className="h-7 px-1.5 rounded-md text-[10.5px] font-mono-tabular text-slate-300 border border-slate-700/70 hover:bg-slate-800 whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                -1d
+              </button>
+              <button
+                type="button"
                 onClick={() => onStepMs(-3600_000)}
                 title="Step back 1 hour"
                 className="h-7 px-1.5 rounded-md text-[10.5px] font-mono-tabular text-slate-300 border border-slate-700/70 hover:bg-slate-800 flex items-center gap-0.5 whitespace-nowrap shrink-0 cursor-pointer"
@@ -207,6 +227,14 @@ export function CompactTimeControl({
               >
                 +1d
               </button>
+              <button
+                type="button"
+                onClick={() => onStepMs(30 * 86_400_000)}
+                title="Step forward 1 month"
+                className="h-7 px-1.5 rounded-md text-[10.5px] font-mono-tabular text-slate-300 border border-slate-700/70 hover:bg-slate-800 whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                +1mo
+              </button>
               {mode === 'solar-system' && (
                 <button
                   type="button"
@@ -217,13 +245,40 @@ export function CompactTimeControl({
                   +Sidereal
                 </button>
               )}
+              {marchEquinox && (
+                <button
+                  type="button"
+                  onClick={() => onSetDate(marchEquinox.date)}
+                  className="h-7 px-2 rounded-md text-[10.5px] text-sky-200 border border-slate-700/70 hover:bg-slate-800 whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  Mar Eq
+                </button>
+              )}
+              {juneSolstice && (
+                <button
+                  type="button"
+                  onClick={() => onSetDate(juneSolstice.date)}
+                  className="h-7 px-2 rounded-md text-[10.5px] text-slate-300 border border-slate-700/70 hover:bg-slate-800 whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  Jun Sol
+                </button>
+              )}
+              {sepEquinox && (
+                <button
+                  type="button"
+                  onClick={() => onSetDate(sepEquinox.date)}
+                  className="h-7 px-2 rounded-md text-[10.5px] text-sky-200 border border-slate-700/70 hover:bg-slate-800 whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  Sep Eq
+                </button>
+              )}
               {onJumpDec2026 ? (
                 <button
                   type="button"
                   onClick={onJumpDec2026}
                   className="h-7 px-2 rounded-md text-[10.5px] text-amber-200 border border-amber-400/40 bg-amber-500/10 hover:bg-amber-500/20 whitespace-nowrap shrink-0 cursor-pointer"
                 >
-                  Dec Solstice
+                  Dec Sol
                 </button>
               ) : (
                 decSolstice && (
@@ -232,27 +287,9 @@ export function CompactTimeControl({
                     onClick={() => onSetDate(decSolstice.date)}
                     className="h-7 px-2 rounded-md text-[10.5px] text-amber-200 border border-amber-400/40 bg-amber-500/10 hover:bg-amber-500/20 whitespace-nowrap shrink-0 cursor-pointer"
                   >
-                    Solstice
+                    Dec Sol
                   </button>
                 )
-              )}
-              {juneSolstice && (
-                <button
-                  type="button"
-                  onClick={() => onSetDate(juneSolstice.date)}
-                  className="h-7 px-2 rounded-md text-[10.5px] text-slate-300 border border-slate-700/70 hover:bg-slate-800 whitespace-nowrap shrink-0 cursor-pointer"
-                >
-                  June Solstice
-                </button>
-              )}
-              {marchEquinox && (
-                <button
-                  type="button"
-                  onClick={() => onSetDate(marchEquinox.date)}
-                  className="h-7 px-2 rounded-md text-[10.5px] text-sky-200 border border-slate-700/70 hover:bg-slate-800 whitespace-nowrap shrink-0 cursor-pointer"
-                >
-                  Equinox
-                </button>
               )}
             </div>
 

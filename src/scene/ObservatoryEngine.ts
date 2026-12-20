@@ -3,6 +3,7 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import type {
   BodyId,
   CameraPreset,
+  DaylightVizSettings,
   ExperimentOverrides,
   LayerToggles,
   ObserverLocation,
@@ -22,7 +23,7 @@ import { computeEarthOrientation } from '../astronomy/EarthOrientation';
 import { computeSolarIllumination } from '../astronomy/SolarPosition';
 import { sampleKeplerOrbit } from '../astronomy/OrbitalMechanics';
 import { getAnnualEvents } from '../astronomy/AstronomicalEvents';
-import { computeObserverSky } from '../astronomy/ObserverMath';
+import { computeDaylightHoursAnalytic, computeObserverSky } from '../astronomy/ObserverMath';
 import { getScaleProfile } from '../engine/ScaleManager';
 import {
   createEarthRig,
@@ -64,6 +65,8 @@ export interface EngineStateSnapshot {
   overrides: ExperimentOverrides;
   standOnEarthMode: boolean;
   showObserverPin?: boolean;
+  isolatedEarthMode?: boolean;
+  daylightViz?: DaylightVizSettings;
 }
 
 // Module-scope reusable scratch objects (zero GC allocations inside render loop)
@@ -518,6 +521,24 @@ export class ObservatoryEngine {
           .add(new THREE.Vector3(0, eR * 1.0, 0));
         this.followBody = 'earth';
         break;
+      case 'earth-day-side':
+        targetLook.copy(ePos);
+        targetPos
+          .copy(ePos)
+          .addScaledVector(toSun, eR * 3.85)
+          .addScaledVector(perp, eR * 0.45)
+          .add(new THREE.Vector3(0, eR * 0.55, 0));
+        this.followBody = 'earth';
+        break;
+      case 'earth-night-side':
+        targetLook.copy(ePos);
+        targetPos
+          .copy(ePos)
+          .addScaledVector(toSun, -eR * 3.85)
+          .addScaledVector(perp, -eR * 0.45)
+          .add(new THREE.Vector3(0, eR * 0.55, 0));
+        this.followBody = 'earth';
+        break;
       case 'earth-north-pole':
         targetLook.copy(ePos);
         targetPos.copy(ePos).add(new THREE.Vector3(0, eR * 4.4, eR * 0.9));
@@ -711,23 +732,38 @@ export class ObservatoryEngine {
     }
     this.earthRig.spinGroup.rotation.y = gmstRad;
 
+    const isolated = Boolean(this.state.isolatedEarthMode);
+    const dv = this.state.daylightViz;
+    const overlayActive = isolated && Boolean(dv?.daylightOverlay);
+
     // Update Earth GLSL shader Sun direction from TRUE astronomical unit vector!
     const sunDirT = eclipticToThree(solar.sunDirEcliptic);
     const sunDirVec = _v2.set(sunDirT.x, sunDirT.y, sunDirT.z).normalize();
     const cloudOffsetU = ((dateMs / 86400_000) * 0.006) % 1;
+    const effectiveCloudOpacity = overlayActive
+      ? Math.min(this.state.layers.cloudOpacity, 0.42)
+      : this.state.layers.cloudOpacity;
+
     this.earthRig.surfaceMat.uniforms.uSunDir.value.copy(sunDirVec);
     this.earthRig.surfaceMat.uniforms.uShowCityLights.value = this.state.layers.cityLights ? 1 : 0;
     this.earthRig.surfaceMat.uniforms.uShowClouds.value = this.state.layers.clouds ? 1 : 0;
-    this.earthRig.surfaceMat.uniforms.uCloudOpacity.value = this.state.layers.cloudOpacity;
+    this.earthRig.surfaceMat.uniforms.uCloudOpacity.value = effectiveCloudOpacity;
     this.earthRig.surfaceMat.uniforms.uCloudOffsetU.value = cloudOffsetU;
     this.earthRig.surfaceMat.uniforms.uDayNightEnabled.value = this.state.layers.dayNightShading ? 1 : 0;
     this.earthRig.surfaceMat.uniforms.uTerminatorHighlight.value = this.state.layers.terminatorHighlight ? 1 : 0;
+    this.earthRig.surfaceMat.uniforms.uShowDaylightOverlay.value = overlayActive ? 1 : 0;
+    this.earthRig.surfaceMat.uniforms.uShowTwilightBands.value = isolated && dv?.twilightBands ? 1 : 0;
+    this.earthRig.surfaceMat.uniforms.uShowPolarShade.value = isolated && dv?.polarShading ? 1 : 0;
+    this.earthRig.surfaceMat.uniforms.uSolarDecRad.value = solar.solarDeclinationDeg * DEG2RAD;
+    this.earthRig.surfaceMat.uniforms.uHasHighlightLat.value =
+      isolated && dv?.highlightedLatDeg !== null && dv?.highlightedLatDeg !== undefined ? 1 : 0;
+    this.earthRig.surfaceMat.uniforms.uHighlightLatDeg.value = dv?.highlightedLatDeg ?? 0;
 
     this.earthRig.cloudMat.uniforms.uSunDir.value.copy(sunDirVec);
     this.earthRig.cloudMat.uniforms.uDayNightEnabled.value = this.state.layers.dayNightShading ? 1 : 0;
-    this.earthRig.cloudMat.uniforms.uOpacity.value = this.state.layers.cloudOpacity;
+    this.earthRig.cloudMat.uniforms.uOpacity.value = effectiveCloudOpacity;
     this.earthRig.cloudMat.uniforms.uOffsetU.value = cloudOffsetU;
-    this.earthRig.cloudMesh.visible = this.state.layers.clouds && this.state.layers.cloudOpacity > 0.01;
+    this.earthRig.cloudMesh.visible = this.state.layers.clouds && effectiveCloudOpacity > 0.01;
     this.earthRig.cloudMesh.rotation.y = 0;
 
     this.earthRig.innerHazeMat.uniforms.uSunDir.value.copy(sunDirVec);
@@ -747,6 +783,11 @@ export class ObservatoryEngine {
     this.earthRig.rotationArrowGroup.visible = this.state.layers.rotationArrow;
     this.earthRig.subsolarPin.visible = this.state.layers.subsolarMarker;
     this.earthRig.observerPin.visible = Boolean(this.state.showObserverPin);
+    this.earthRig.updateHighlightedLat(isolated ? (dv?.highlightedLatDeg ?? null) : null);
+    this.earthRig.subsolarLatLine.visible = isolated && Boolean(dv?.subsolarLatLine);
+    if (this.earthRig.subsolarLatLine.visible) {
+      this.earthRig.updateSubsolarLat(solar.subsolarLatDeg);
+    }
 
     // Update dynamic obliquity arc & latitude circles matching exact date or overridden tilt
     const effectiveTilt =
@@ -759,6 +800,14 @@ export class ObservatoryEngine {
     // Orient radial subsolar marker directly along true Earth → Sun unit vector
     this.earthRig.subsolarPin.position.set(0, 0, 0);
     this.earthRig.subsolarPin.quaternion.setFromUnitVectors(_up, sunDirVec);
+
+    // Orient incoming sunlight parallel-rays helper toward Sun direction
+    this.earthRig.localEclipticRing.visible = isolated && this.state.layers.eclipticPlane;
+    this.earthRig.sunlightVectorGroup.visible =
+      isolated && (this.state.layers.sunRay || this.state.layers.vectors);
+    if (this.earthRig.sunlightVectorGroup.visible) {
+      this.earthRig.sunlightVectorGroup.quaternion.setFromUnitVectors(_up, sunDirVec);
+    }
 
     // Keep the subtle west-to-east equatorial rotation arrow facing the viewer around the tilted polar axis
     if (this.state.layers.rotationArrow) {
@@ -778,51 +827,61 @@ export class ObservatoryEngine {
     const camDistToEarth = this.camera.position.distanceTo(earthPosNew);
     const closeToEarth = camDistToEarth < Math.max(24, eRadius * 14);
 
+    // Hide all Solar System planets, Sun mesh, orbits, and trajectory clutter in isolated Earth mode
+    this.sunRig.root.visible = !isolated;
+
     // 3. Update Moon position (geocentric offset scaled visibly in Exploration/Edu modes)
     const moonRig = this.planetRigs.get('moon');
     if (moonRig) {
-      const mLen = vecLength(lunar.geocentricPosKm);
-      const mDirT = eclipticToThree({
-        x: lunar.geocentricPosKm.x / Math.max(1, mLen),
-        y: lunar.geocentricPosKm.y / Math.max(1, mLen),
-        z: lunar.geocentricPosKm.z / Math.max(1, mLen),
-      });
-      const mOrbitR = scale.moonOrbitSceneRadius;
-      moonRig.root.position.set(
-        earthPosNew.x + mDirT.x * mOrbitR,
-        earthPosNew.y + mDirT.y * mOrbitR,
-        earthPosNew.z + mDirT.z * mOrbitR
-      );
-      moonRig.mesh.scale.setScalar(scale.getBodyRadius('moon'));
-      // Synchronous rotation: Moon's near side continuously faces Earth
-      moonRig.tiltGroup.lookAt(earthPosNew);
+      moonRig.root.visible = !isolated;
+      if (!isolated) {
+        const mLen = vecLength(lunar.geocentricPosKm);
+        const mDirT = eclipticToThree({
+          x: lunar.geocentricPosKm.x / Math.max(1, mLen),
+          y: lunar.geocentricPosKm.y / Math.max(1, mLen),
+          z: lunar.geocentricPosKm.z / Math.max(1, mLen),
+        });
+        const mOrbitR = scale.moonOrbitSceneRadius;
+        moonRig.root.position.set(
+          earthPosNew.x + mDirT.x * mOrbitR,
+          earthPosNew.y + mDirT.y * mOrbitR,
+          earthPosNew.z + mDirT.z * mOrbitR
+        );
+        moonRig.mesh.scale.setScalar(scale.getBodyRadius('moon'));
+        // Synchronous rotation: Moon's near side continuously faces Earth
+        moonRig.tiltGroup.lookAt(earthPosNew);
 
-      // Update Moon orbit ring centered on Earth in inclined 5.145° plane
-      const showMoonOrbit =
-        this.state.layers.orbits &&
-        (!closeToEarth || this.state.selectedBody === 'moon' || this.state.layers.latLonGrid);
-      this.moonOrbitLine.visible = showMoonOrbit;
-      if (showMoonOrbit) {
-        const inc = 5.145 * DEG2RAD;
-        const pts: THREE.Vector3[] = [];
-        for (let i = 0; i <= 72; i++) {
-          const a = (i / 72) * Math.PI * 2;
-          pts.push(
-            new THREE.Vector3(
-              earthPosNew.x + Math.cos(a) * mOrbitR,
-              earthPosNew.y + Math.sin(a) * Math.sin(inc) * mOrbitR,
-              earthPosNew.z + Math.sin(a) * Math.cos(inc) * mOrbitR
-            )
-          );
+        // Update Moon orbit ring centered on Earth in inclined 5.145° plane
+        const showMoonOrbit =
+          this.state.layers.orbits &&
+          (!closeToEarth || this.state.selectedBody === 'moon' || this.state.layers.latLonGrid);
+        this.moonOrbitLine.visible = showMoonOrbit;
+        if (showMoonOrbit) {
+          const inc = 5.145 * DEG2RAD;
+          const pts: THREE.Vector3[] = [];
+          for (let i = 0; i <= 72; i++) {
+            const a = (i / 72) * Math.PI * 2;
+            pts.push(
+              new THREE.Vector3(
+                earthPosNew.x + Math.cos(a) * mOrbitR,
+                earthPosNew.y + Math.sin(a) * Math.sin(inc) * mOrbitR,
+                earthPosNew.z + Math.sin(a) * Math.cos(inc) * mOrbitR
+              )
+            );
+          }
+          this.moonOrbitLine.geometry.dispose();
+          this.moonOrbitLine.geometry = new THREE.BufferGeometry().setFromPoints(pts);
         }
-        this.moonOrbitLine.geometry.dispose();
-        this.moonOrbitLine.geometry = new THREE.BufferGeometry().setFromPoints(pts);
+      } else {
+        this.moonOrbitLine.visible = false;
       }
     }
 
     // 4. Update all other planets
     for (const [id, rig] of this.planetRigs) {
       if (id === 'moon') continue;
+      rig.root.visible = !isolated;
+      if (isolated) continue;
       const st = states[id];
       const pt = eclipticToThree(scale.mapPositionAU(st.posAU));
       rig.root.position.set(pt.x, pt.y, pt.z);
@@ -837,14 +896,15 @@ export class ObservatoryEngine {
     }
 
     // 5. Update minimal orbital paths & optional sunlight/velocity vectors
-    this.eclipticGrid.visible = this.state.layers.eclipticPlane;
+    this.eclipticGrid.visible = !isolated && this.state.layers.eclipticPlane;
     for (const [id, line] of this.orbitLines) {
       // Close to Earth, keep only Earth's actual orbital path around the Sun
-      line.visible = this.state.layers.orbits && (id === 'earth' || !closeToEarth);
+      line.visible = !isolated && this.state.layers.orbits && (id === 'earth' || !closeToEarth);
     }
-    this.eventMarkersGroup.visible = this.state.layers.orbits && !closeToEarth;
+    this.eventMarkersGroup.visible = !isolated && this.state.layers.orbits && !closeToEarth;
 
-    const showOrbitalDir = this.state.layers.orbitalDirection || this.state.layers.vectors;
+    const showOrbitalDir =
+      !isolated && (this.state.layers.orbitalDirection || this.state.layers.vectors);
     this.velocityArrow.visible = showOrbitalDir;
     const velT = eclipticToThree(states.earth.velAUd);
     const vDir = _v3.set(velT.x, velT.y, velT.z);
@@ -863,7 +923,11 @@ export class ObservatoryEngine {
     }
 
     // Subtle highlighted segment of Earth's actual orbital path strictly ahead of Earth
-    const showAhead = this.state.layers.orbitalDirection && this.state.layers.orbits && this.earthOrbitPts3.length > 4;
+    const showAhead =
+      !isolated &&
+      this.state.layers.orbitalDirection &&
+      this.state.layers.orbits &&
+      this.earthOrbitPts3.length > 4;
     this.orbitalAheadLine.visible = showAhead;
     if (showAhead && vDir.lengthSq() > 1e-12) {
       const pts = this.earthOrbitPts3;
@@ -890,7 +954,7 @@ export class ObservatoryEngine {
       this.orbitalAheadLine.geometry = new THREE.BufferGeometry().setFromPoints(aheadPts);
     }
 
-    const showSunRay = this.state.layers.sunRay || this.state.layers.vectors;
+    const showSunRay = !isolated && (this.state.layers.sunRay || this.state.layers.vectors);
     this.sunToEarthLine.visible = showSunRay;
     if (showSunRay) {
       // Terminate ray cleanly at the tip of the subsolar zenith tick so it never pierces Earth
@@ -1007,28 +1071,36 @@ export class ObservatoryEngine {
       return;
     }
 
-    // Body labels (hide Earth stamp when zoomed in close so the globe stays clean)
-    project(this.sunRig.root.position, 'sun', 'Sun', '#fbbf24');
-    if (!closeToEarth) {
-      project(earthPos, 'earth', 'Earth', '#38bdf8');
-    }
-    const moonRig = this.planetRigs.get('moon');
-    if (moonRig && camDistToEarth < 65 && (!closeToEarth || this.state.selectedBody === 'moon')) {
-      project(moonRig.root.position, 'moon', 'Moon', '#cbd5e1');
-    }
+    const isolated = Boolean(this.state.isolatedEarthMode);
+    const dv = this.state.daylightViz;
 
-    if (!closeToEarth) {
-      for (const id of ORBIT_BODY_IDS) {
-        if (id === 'earth') continue;
-        const rig = this.planetRigs.get(id);
-        if (!rig) continue;
-        project(rig.root.position, id, BODIES[id].name, BODIES[id].color);
+    // Body labels (hide Solar System clutter when isolated Earth mode or zoomed close to Earth)
+    if (!isolated) {
+      project(this.sunRig.root.position, 'sun', 'Sun', '#fbbf24');
+      if (!closeToEarth) {
+        project(earthPos, 'earth', 'Earth', '#38bdf8');
       }
-      if (this.state.layers.orbits) {
-        for (const meta of this.eventMarkerMeta) {
-          project(meta.pos, `ev-${meta.label}`, meta.label, meta.color, undefined, 'event');
+      const moonRig = this.planetRigs.get('moon');
+      if (moonRig && camDistToEarth < 65 && (!closeToEarth || this.state.selectedBody === 'moon')) {
+        project(moonRig.root.position, 'moon', 'Moon', '#cbd5e1');
+      }
+
+      if (!closeToEarth) {
+        for (const id of ORBIT_BODY_IDS) {
+          if (id === 'earth') continue;
+          const rig = this.planetRigs.get(id);
+          if (!rig) continue;
+          project(rig.root.position, id, BODIES[id].name, BODIES[id].color);
+        }
+        if (this.state.layers.orbits) {
+          for (const meta of this.eventMarkerMeta) {
+            project(meta.pos, `ev-${meta.label}`, meta.label, meta.color, undefined, 'event');
+          }
         }
       }
+    } else if (this.state.layers.sunRay || this.state.layers.vectors) {
+      const sunTipWorld = earthPos.clone().addScaledVector(sunDirVec, eRadius * 2.25);
+      project(sunTipWorld, 'sunlight-dir', 'SUNLIGHT', '#fbbf24', 'Incoming parallel rays');
     }
 
     // Five essential reference circle labels on front hemisphere when viewing Earth
@@ -1158,7 +1230,7 @@ export class ObservatoryEngine {
         project(rotTipWorld, 'earth-rotation', 'EARTH ROTATION', '#7dd3fc', 'W → E');
       }
 
-      if (this.state.layers.orbitalDirection || this.state.layers.vectors) {
+      if (!isolated && (this.state.layers.orbitalDirection || this.state.layers.vectors)) {
         project(
           this.velocityTipWorld,
           'orbital-direction',
@@ -1166,6 +1238,23 @@ export class ObservatoryEngine {
           '#22d3ee',
           `${this.earthSpeedKmS.toFixed(2)} km/s`
         );
+      }
+
+      if (isolated && dv?.highlightedLatDeg !== null && dv?.highlightedLatDeg !== undefined) {
+        const hLat = dv.highlightedLatDeg;
+        const camLocal = this.earthRig.spinGroup.worldToLocal(this.camera.position.clone());
+        const camLonRad = Math.atan2(-camLocal.z, camLocal.x);
+        const hLatRad = hLat * DEG2RAD;
+        const r = 1.025;
+        const worldPt = new THREE.Vector3(
+          r * Math.cos(hLatRad) * Math.cos(camLonRad),
+          r * Math.sin(hLatRad),
+          -r * Math.cos(hLatRad) * Math.sin(camLonRad)
+        );
+        this.earthRig.spinGroup.localToWorld(worldPt);
+        const hrs = computeDaylightHoursAnalytic(hLat, solar.solarDeclinationDeg, -0.833);
+        const latTag = `${Math.abs(hLat).toFixed(1)}° ${hLat >= 0 ? 'N' : 'S'}`;
+        project(worldPt, 'highlight-lat', `LAT ${latTag}`, '#22d3ee', `${hrs.toFixed(1)}h day`);
       }
     }
 

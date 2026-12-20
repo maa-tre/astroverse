@@ -10,6 +10,7 @@ import {
   Orbit,
   Sparkles,
   Sun,
+  Sunrise,
 } from 'lucide-react';
 import type { AppSection } from '../app/types';
 
@@ -29,6 +30,7 @@ const PRIMARY_ITEMS: Array<{ id: AppSection; label: string; icon: typeof Home }>
 ];
 
 const SECONDARY_ITEMS: Array<{ id: AppSection; label: string; icon: typeof Home }> = [
+  { id: 'daylight', label: 'Daylight Viz', icon: Sunrise },
   { id: 'solar-system', label: 'Solar System', icon: Orbit },
   { id: 'observer', label: 'Observer', icon: Compass },
   { id: 'seasons', label: 'Seasons', icon: CalendarRange },

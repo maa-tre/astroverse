@@ -4,11 +4,12 @@
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Crosshair, Maximize2, Minus, Plus } from 'lucide-react';
+import { ArrowLeft, BarChart2, Crosshair, Maximize2, Minus, Plus, Sun } from 'lucide-react';
 import type {
   AppSection,
   BodyId,
   CameraPreset,
+  DaylightVizSettings,
   ExperimentOverrides,
   LayerToggles,
   ObserverLocation,
@@ -37,6 +38,7 @@ import { CompactTimeControl } from './components/CompactTimeControl';
 import { CollapsiblePanel } from './components/CollapsiblePanel';
 import { BottomSheet, type SheetSnap } from './components/BottomSheet';
 import { DaylightNightBar } from './components/DaylightNightBar';
+import { DaylightVizPanel } from './components/DaylightVizPanel';
 import { clearSavedLocation, loadSavedLocation, saveLocation } from './utils/geocoding';
 
 const DEFAULT_OVERRIDES: ExperimentOverrides = {
@@ -90,6 +92,14 @@ export default function App() {
   const [viewSettingsOpen, setViewSettingsOpen] = useState<boolean>(false);
   const [skyViewSettingsOpen, setSkyViewSettingsOpen] = useState<boolean>(false);
   const [standOnEarthMode, setStandOnEarthMode] = useState<boolean>(false);
+  const [daylightViz, setDaylightViz] = useState<DaylightVizSettings>({
+    daylightOverlay: false,
+    twilightBands: true,
+    polarShading: true,
+    subsolarLatLine: true,
+    watchMoveActive: false,
+    highlightedLatDeg: null,
+  });
   const [labels, setLabels] = useState<ProjectedLabel[]>([]);
   const [contextLost, setContextLost] = useState<boolean>(false);
 
@@ -112,6 +122,8 @@ export default function App() {
     overrides,
     standOnEarthMode,
     showObserverPin: section === 'observer',
+    isolatedEarthMode: section === 'daylight',
+    daylightViz,
   });
 
   useEffect(() => {
@@ -131,8 +143,21 @@ export default function App() {
       overrides,
       standOnEarthMode,
       showObserverPin: section === 'observer',
+      isolatedEarthMode: section === 'daylight',
+      daylightViz,
     };
-  }, [selectedBody, frame, scaleMode, quality, layers, observer, overrides, standOnEarthMode, section]);
+  }, [
+    selectedBody,
+    frame,
+    scaleMode,
+    quality,
+    layers,
+    observer,
+    overrides,
+    standOnEarthMode,
+    section,
+    daylightViz,
+  ]);
 
   // Independent real-world 1Hz clock for Local Clock and Solstice Countdown
   useEffect(() => {
@@ -169,6 +194,8 @@ export default function App() {
         overrides: snap.overrides,
         standOnEarthMode: snap.standOnEarthMode,
         showObserverPin: snap.showObserverPin,
+        isolatedEarthMode: snap.isolatedEarthMode,
+        daylightViz: snap.daylightViz,
       },
       () => simTimeMsRef.current,
       {
@@ -231,6 +258,8 @@ export default function App() {
       overrides,
       standOnEarthMode,
       showObserverPin: section === 'observer',
+      isolatedEarthMode: section === 'daylight',
+      daylightViz,
     });
   }, [
     showSolarEngine,
@@ -244,6 +273,7 @@ export default function App() {
     overrides,
     standOnEarthMode,
     section,
+    daylightViz,
   ]);
 
   // Independent simulation time clock (10Hz throttled React HUD updates)
@@ -325,19 +355,37 @@ export default function App() {
 
   const handleApplyPreset = useCallback((preset: CameraPreset) => {
     setStandOnEarthMode(false);
-    if (
-      preset === 'earth-focus' ||
-      preset === 'earth-tilt-side' ||
-      preset === 'earth-north-pole' ||
-      preset === 'earth-south-pole'
-    ) {
-      setSelectedBody('earth');
-    }
-    if (engineRef.current) {
-      engineRef.current.applyCameraPreset(preset);
-    } else {
-      pendingPresetRef.current = preset;
-    }
+      if (
+        preset === 'earth-focus' ||
+        preset === 'earth-day-side' ||
+        preset === 'earth-night-side' ||
+        preset === 'earth-tilt-side' ||
+        preset === 'earth-north-pole' ||
+        preset === 'earth-south-pole'
+      ) {
+        setSelectedBody('earth');
+      }
+      if (engineRef.current) {
+        engineRef.current.applyCameraPreset(preset);
+      } else {
+        pendingPresetRef.current = preset;
+      }
+    },
+    []
+  );
+
+  const handleToggleWatchMove = useCallback(() => {
+    setDaylightViz((prev) => {
+      const nextActive = !prev.watchMoveActive;
+      if (nextActive) {
+        setSpeedIndex(2); // 1 hr / s smooth Earth rotation sweep
+        setDirection(1);
+        setPlaying(true);
+      } else {
+        setPlaying(false);
+      }
+      return { ...prev, watchMoveActive: nextActive };
+    });
   }, []);
 
   const handleSelectSection = useCallback(
@@ -353,6 +401,10 @@ export default function App() {
         return;
       }
 
+      if (s !== 'daylight') {
+        setDaylightViz((prev) => (prev.watchMoveActive ? { ...prev, watchMoveActive: false } : prev));
+      }
+
       setSection(s);
       if (s === 'solar-system') {
         setStandOnEarthMode(false);
@@ -361,6 +413,20 @@ export default function App() {
       } else if (s === 'earth') {
         setStandOnEarthMode(false);
         setSelectedBody('earth');
+        if (engineRef.current) engineRef.current.applyCameraPreset('earth-tilt-side');
+        else pendingPresetRef.current = 'earth-tilt-side';
+      } else if (s === 'daylight') {
+        setStandOnEarthMode(false);
+        setSelectedBody('earth');
+        setLayers((prev) => ({
+          ...prev,
+          dayNightShading: true,
+          terminatorHighlight: true,
+          axialTiltGizmo: true,
+          subsolarMarker: true,
+          sunRay: true,
+          eclipticPlane: true,
+        }));
         if (engineRef.current) engineRef.current.applyCameraPreset('earth-tilt-side');
         else pendingPresetRef.current = 'earth-tilt-side';
       } else if (s === 'moon') {
@@ -516,21 +582,61 @@ export default function App() {
             />
           )}
 
-          {/* Solar System / Earth / Observer / Seasons / Data */}
+          {/* Solar System / Earth / Daylight Visualization / Observer / Seasons / Data */}
           {showSolarEngine && (
             <div className="flex-1 min-h-0 flex flex-col relative overflow-hidden">
-              {(section === 'earth' || section === 'observer') && !showOverlayModal && (
-                <DaylightNightBar
-                  date={activeDate}
-                  location={observer}
-                  tiltOverrideDeg={overrides.axialTiltDeg}
-                />
-              )}
+              {(section === 'earth' || section === 'observer' || section === 'daylight') &&
+                !showOverlayModal && (
+                  <DaylightNightBar
+                    date={activeDate}
+                    location={observer}
+                    tiltOverrideDeg={overrides.axialTiltDeg}
+                  />
+                )}
 
               <div className="flex-1 min-h-0 flex relative overflow-hidden">
                 {/* 3D Canvas Container */}
                 <div className="flex-1 min-w-0 min-h-0 relative overflow-hidden">
                   <div ref={mountRef} className="w-full h-full" />
+
+                  {/* Compact Entry / Exit Action for DAYLIGHT VISUALIZATION inside Earth Explorer */}
+                  {!showOverlayModal && section === 'earth' && (
+                    <button
+                      type="button"
+                      onClick={() => handleSelectSection('daylight')}
+                      className="absolute top-2 left-2 z-20 h-7 px-2.5 rounded-md bg-[#08101e]/92 border border-amber-400/45 hover:border-amber-300/80 hover:bg-[#0d182d] text-amber-200 text-[10.5px] font-semibold tracking-wide flex items-center gap-1.5 cursor-pointer shadow-sm transition-colors"
+                      title="Open Seasonal Illumination & Hemispheric Daylight Simulator"
+                    >
+                      <Sun className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                      <span>DAYLIGHT VISUALIZATION</span>
+                    </button>
+                  )}
+
+                  {!showOverlayModal && section === 'daylight' && (
+                    <div className="absolute top-2 left-2 z-20 flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => handleSelectSection('earth')}
+                        className="h-7 px-2 rounded-md bg-[#08101e]/92 border border-slate-700/75 hover:border-sky-400/60 text-slate-200 text-[10.5px] font-medium flex items-center gap-1 cursor-pointer transition-colors"
+                        title="Return to Earth Explorer"
+                      >
+                        <ArrowLeft className="w-3 h-3 text-sky-400" />
+                        <span>Earth Explorer</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setViewSettingsOpen(false);
+                          setMobileInspectorSnap('expanded');
+                          setMobileInspectorOpen(true);
+                        }}
+                        className="lg:hidden h-7 px-2 rounded-md bg-[#08101e]/92 border border-sky-400/45 text-sky-200 text-[10.5px] font-medium flex items-center gap-1 cursor-pointer transition-colors"
+                      >
+                        <BarChart2 className="w-3 h-3 text-sky-300" />
+                        <span>Hemispheres &amp; Graphs</span>
+                      </button>
+                    </div>
+                  )}
 
                   {/* Projected 3D Labels */}
                   {!showOverlayModal && !standOnEarthMode && labels.length > 0 && (
@@ -593,12 +699,16 @@ export default function App() {
                   {/* Minimal subtle context readout (top-center of 3D view) */}
                   {!showOverlayModal && (
                     <div className="hidden sm:flex pointer-events-none absolute top-2 left-1/2 -translate-x-1/2 z-10 items-center gap-1.5 text-[9.5px] font-mono-tabular text-slate-400/90 whitespace-nowrap">
-                      <span>{scaleProfile.label}</span>
+                      <span>
+                        {section === 'daylight' ? 'Isolated Earth Orbit' : scaleProfile.label}
+                      </span>
                       <span aria-hidden="true">·</span>
                       <span>
                         {standOnEarthMode
                           ? `Stand on Earth: ${observer.name}`
-                          : frame.charAt(0).toUpperCase() + frame.slice(1)}
+                          : section === 'daylight'
+                            ? 'Daylight Visualization'
+                            : frame.charAt(0).toUpperCase() + frame.slice(1)}
                       </span>
                       {overrides.active && overrides.label && (
                         <>
@@ -634,20 +744,26 @@ export default function App() {
                         type="button"
                         title="Focus Earth (E)"
                         aria-label="Focus Earth"
-                        onClick={() => handleApplyPreset('earth-focus')}
+                        onClick={() =>
+                          handleApplyPreset(
+                            section === 'daylight' ? 'earth-tilt-side' : 'earth-focus'
+                          )
+                        }
                         className="w-8 h-8 rounded-md bg-[#060a11]/88 border border-slate-700/60 text-slate-200 hover:border-sky-400/60 flex items-center justify-center cursor-pointer transition-colors"
                       >
                         <Crosshair className="w-3.5 h-3.5" />
                       </button>
-                      <button
-                        type="button"
-                        title="Reset Solar System overview (R)"
-                        aria-label="Reset camera overview"
-                        onClick={() => handleApplyPreset('system-overview')}
-                        className="w-8 h-8 rounded-md bg-[#060a11]/88 border border-slate-700/60 text-slate-200 hover:border-sky-400/60 flex items-center justify-center cursor-pointer transition-colors"
-                      >
-                        <Maximize2 className="w-3.5 h-3.5" />
-                      </button>
+                      {section !== 'daylight' && (
+                        <button
+                          type="button"
+                          title="Reset Solar System overview (R)"
+                          aria-label="Reset camera overview"
+                          onClick={() => handleApplyPreset('system-overview')}
+                          className="w-8 h-8 rounded-md bg-[#060a11]/88 border border-slate-700/60 text-slate-200 hover:border-sky-400/60 flex items-center justify-center cursor-pointer transition-colors"
+                        >
+                          <Maximize2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
                     </div>
                   )}
 
@@ -696,24 +812,47 @@ export default function App() {
                   )}
                 </div>
 
-                {/* Desktop Contextual Right Panel (Inspector OR Observer) */}
+                {/* Desktop Contextual Right Panel (Inspector OR Daylight Viz OR Observer) */}
                 {!showOverlayModal && inspectorOpen && section !== 'observer' && (
                   <CollapsiblePanel
-                    title={activeBodyData.name}
-                    subtitle={frame.charAt(0).toUpperCase() + frame.slice(1)}
-                    accentColor={activeBodyData.color}
+                    title={section === 'daylight' ? 'Daylight Visualization' : activeBodyData.name}
+                    subtitle={
+                      section === 'daylight'
+                        ? 'Seasonal Illumination & Hemispheres'
+                        : frame.charAt(0).toUpperCase() + frame.slice(1)
+                    }
+                    accentColor={section === 'daylight' ? '#fbbf24' : activeBodyData.color}
                     onClose={() => setInspectorOpen(false)}
                     className="hidden lg:flex"
                   >
-                    <InspectorContent
-                      date={activeDate}
-                      selectedBody={selectedBody}
-                      frame={frame}
-                      observer={observer}
-                      overrides={overrides}
-                      onUpdateOverrides={setOverrides}
-                      onApplyPreset={handleApplyPreset}
-                    />
+                    {section === 'daylight' ? (
+                      <DaylightVizPanel
+                        date={activeDate}
+                        observer={observer}
+                        events={annualEvents}
+                        layers={layers}
+                        overrides={overrides}
+                        daylightViz={daylightViz}
+                        onUpdateDaylightViz={setDaylightViz}
+                        onToggleLayer={handleToggleLayer}
+                        onUpdateOverrides={setOverrides}
+                        onApplyPreset={handleApplyPreset}
+                        onSetDate={handleSetDate}
+                        onStepMs={handleStepMs}
+                        onReturnToLive={handleReturnToLive}
+                        onToggleWatchMove={handleToggleWatchMove}
+                      />
+                    ) : (
+                      <InspectorContent
+                        date={activeDate}
+                        selectedBody={selectedBody}
+                        frame={frame}
+                        observer={observer}
+                        overrides={overrides}
+                        onUpdateOverrides={setOverrides}
+                        onApplyPreset={handleApplyPreset}
+                      />
+                    )}
                   </CollapsiblePanel>
                 )}
 
@@ -744,7 +883,7 @@ export default function App() {
                 )}
               </div>
 
-              {/* Compact Unified Time Controller (Solar System / Earth / Observer) */}
+              {/* Compact Unified Time Controller (Solar System / Earth / Daylight / Observer) */}
               {!showOverlayModal && (
                 <CompactTimeControl
                   mode="solar-system"
@@ -767,7 +906,17 @@ export default function App() {
                   onChangeScaleMode={setScaleMode}
                   onApplyPreset={handleApplyPreset}
                   onJumpDec2026={handleJumpDec2026}
-                  onTogglePlay={() => setPlaying((p) => !p)}
+                  onTogglePlay={() => {
+                    setPlaying((p) => {
+                      const next = !p;
+                      if (!next) {
+                        setDaylightViz((dv) =>
+                          dv.watchMoveActive ? { ...dv, watchMoveActive: false } : dv
+                        );
+                      }
+                      return next;
+                    });
+                  }}
                   onToggleReverse={() => setDirection((d) => (d === 1 ? -1 : 1))}
                   onSelectSpeed={setSpeedIndex}
                   onStepMs={handleStepMs}
@@ -798,26 +947,49 @@ export default function App() {
         onClose={() => setMoreOpen(false)}
       />
 
-      {/* Mobile Contextual Inspector Bottom Sheet (Solar System / Earth) */}
+      {/* Mobile Contextual Inspector Bottom Sheet (Solar System / Earth / Daylight) */}
       <BottomSheet
         open={showSolarEngine && !showOverlayModal && section !== 'observer' && mobileInspectorOpen}
-        title={activeBodyData.name}
-        subtitle={`${frame.charAt(0).toUpperCase() + frame.slice(1)} reference frame`}
+        title={section === 'daylight' ? 'Daylight Visualization' : activeBodyData.name}
+        subtitle={
+          section === 'daylight'
+            ? 'Hemispheric Daylight & Illumination Controls'
+            : `${frame.charAt(0).toUpperCase() + frame.slice(1)} reference frame`
+        }
         snap={mobileInspectorSnap}
         onSnapChange={setMobileInspectorSnap}
         bottomOffsetPx={46}
         className="lg:hidden"
         onClose={() => setMobileInspectorOpen(false)}
       >
-        <InspectorContent
-          date={activeDate}
-          selectedBody={selectedBody}
-          frame={frame}
-          observer={observer}
-          overrides={overrides}
-          onUpdateOverrides={setOverrides}
-          onApplyPreset={handleApplyPreset}
-        />
+        {section === 'daylight' ? (
+          <DaylightVizPanel
+            date={activeDate}
+            observer={observer}
+            events={annualEvents}
+            layers={layers}
+            overrides={overrides}
+            daylightViz={daylightViz}
+            onUpdateDaylightViz={setDaylightViz}
+            onToggleLayer={handleToggleLayer}
+            onUpdateOverrides={setOverrides}
+            onApplyPreset={handleApplyPreset}
+            onSetDate={handleSetDate}
+            onStepMs={handleStepMs}
+            onReturnToLive={handleReturnToLive}
+            onToggleWatchMove={handleToggleWatchMove}
+          />
+        ) : (
+          <InspectorContent
+            date={activeDate}
+            selectedBody={selectedBody}
+            frame={frame}
+            observer={observer}
+            overrides={overrides}
+            onUpdateOverrides={setOverrides}
+            onApplyPreset={handleApplyPreset}
+          />
+        )}
       </BottomSheet>
 
       {/* Mobile Observer Bottom Sheet */}
