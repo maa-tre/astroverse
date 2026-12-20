@@ -9,13 +9,15 @@ export interface HighResEarthTextures {
   normalMap: THREE.Texture;
 }
 
+const BASE_URL = import.meta.env.BASE_URL;
+
 const EARTH_TEXTURE_URLS = {
-  dayMap: '/textures/earth/earth_day_4k.jpg',
-  nightMap: '/textures/earth/earth_night_2k.jpg',
-  cloudMap: '/textures/earth/earth_clouds_4k.png',
-  waterMap: '/textures/earth/earth_water_4k.png',
-  bumpMap: '/textures/earth/earth_bump_4k.jpg',
-  normalMap: '/textures/earth/earth_normal_2k.jpg',
+  dayMap: `${BASE_URL}textures/earth/earth_day_4k.jpg`,
+  nightMap: `${BASE_URL}textures/earth/earth_night_2k.jpg`,
+  cloudMap: `${BASE_URL}textures/earth/earth_clouds_4k.png`,
+  waterMap: `${BASE_URL}textures/earth/earth_water_4k.png`,
+  bumpMap: `${BASE_URL}textures/earth/earth_bump_4k.jpg`,
+  normalMap: `${BASE_URL}textures/earth/earth_normal_2k.jpg`,
 };
 
 let cachedSet: HighResEarthTextures | null = null;

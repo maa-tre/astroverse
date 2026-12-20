@@ -84,7 +84,7 @@ export function loadMoonTexture(maxAniso: number): Promise<THREE.Texture | null>
   return new Promise((resolve) => {
     const loader = new THREE.TextureLoader();
     loader.load(
-      '/textures/moon/moon_albedo_1k.jpg',
+      `${import.meta.env.BASE_URL}textures/moon/moon_albedo_1k.jpg`,
       (tex) => {
         tex.colorSpace = THREE.SRGBColorSpace;
         tex.wrapS = THREE.RepeatWrapping;
