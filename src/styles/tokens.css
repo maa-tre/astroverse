@@ -1,0 +1,64 @@
+:root {
+  color-scheme: dark;
+
+  /* Typography */
+  --font-display: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+  --font-body: "DM Sans", system-ui, -apple-system, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, monospace;
+
+  /* Compact Typographic Scale */
+  --text-page-title: 18px;
+  --text-section-title: 14px;
+  --text-card-title: 12.5px;
+  --text-body: 11.5px;
+  --text-label: 10px;
+  --text-meta: 9.5px;
+
+  /* Palette: restrained observatory dark tones */
+  --bg-canvas: #04060b;
+  --bg-surface: #080d16;
+  --bg-elevated: #0c1320;
+  --bg-hover: rgba(148, 163, 184, 0.1);
+  --border-subtle: rgba(148, 163, 184, 0.14);
+  --border-strong: rgba(148, 163, 184, 0.24);
+
+  --text-primary: #eef2f7;
+  --text-secondary: #a4b1c4;
+  --text-muted: #76859b;
+
+  --accent-sky: #38bdf8;
+  --accent-sky-soft: rgba(56, 189, 248, 0.14);
+  --accent-amber: #f5b942;
+  --accent-amber-soft: rgba(245, 185, 66, 0.14);
+
+  /* Compact Radii & Spacing */
+  --radius-sm: 5px;
+  --radius-md: 7px;
+  --radius-lg: 10px;
+  --radius-sheet: 12px;
+  --pad-card: 10px;
+  --pad-panel: 10px;
+
+  /* Compact Responsive Layout Dimensions */
+  --header-h: 40px;
+  --bottom-nav-h: 46px;
+  --sidebar-w: 168px;
+  --sidebar-w-collapsed: 46px;
+  --inspector-w: 256px;
+  --touch-min: 34px;
+  --safe-top: env(safe-area-inset-top, 0px);
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
+  --safe-left: env(safe-area-inset-left, 0px);
+  --safe-right: env(safe-area-inset-right, 0px);
+}
+
+@media (min-width: 1024px) {
+  :root {
+    --text-page-title: 21px;
+    --text-section-title: 15px;
+    --text-card-title: 13px;
+    --text-body: 12px;
+    --text-label: 10.5px;
+    --text-meta: 9.5px;
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "name": "The Living Solar System",
+  "description": "An interactive, scientifically accurate 3D astronomical observatory modeling orbital mechanics, Earth's axial tilt, rotation, seasons, solar illumination, Moon phases, and observer skies.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

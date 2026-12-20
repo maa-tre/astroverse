@@ -1,0 +1,160 @@
+@import "tailwindcss";
+@import "./styles/tokens.css";
+@custom-variant dark (&:where(.dark, .dark *));
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  width: 100%;
+  height: 100%;
+  height: 100dvh;
+  margin: 0;
+  padding: 0;
+  background-color: var(--bg-canvas);
+  color: var(--text-primary);
+  font-family: var(--font-body);
+  font-size: 13px;
+  line-height: 1.4;
+  overflow: hidden;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.font-display {
+  font-family: var(--font-display);
+}
+
+.font-mono-tabular {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Touch canvas keeps gestures inside Three.js without scrolling the page */
+.obs-touch-canvas {
+  touch-action: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+/* Accessible focus rings */
+button:focus-visible,
+a:focus-visible,
+input:focus-visible,
+select:focus-visible {
+  outline: 1.5px solid rgba(56, 189, 248, 0.78);
+  outline-offset: 1px;
+}
+
+/* Safe area helpers */
+.pb-safe {
+  padding-bottom: var(--safe-bottom);
+}
+
+.pt-safe {
+  padding-top: var(--safe-top);
+}
+
+/* Compact interactive target helper */
+.min-touch {
+  min-width: var(--touch-min);
+  min-height: var(--touch-min);
+}
+
+/* Precision hairline scrollbar */
+.obs-scroll {
+  -webkit-overflow-scrolling: touch;
+}
+.obs-scroll::-webkit-scrollbar {
+  width: 4px;
+  height: 4px;
+}
+.obs-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+.obs-scroll::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.22);
+  border-radius: 2px;
+}
+.obs-scroll::-webkit-scrollbar-thumb:hover {
+  background: rgba(148, 163, 184, 0.4);
+}
+
+.no-scrollbar {
+  scrollbar-width: none;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+/* Compact precision range slider */
+input[type="range"].obs-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 100%;
+  height: 3px;
+  background: rgba(148, 163, 184, 0.26);
+  border-radius: 999px;
+  outline: none;
+  cursor: pointer;
+}
+input[type="range"].obs-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: #38bdf8;
+  border: 1.5px solid #04060b;
+  cursor: pointer;
+  transition: transform 0.12s cubic-bezier(0.16, 1, 0.3, 1);
+}
+input[type="range"].obs-slider::-webkit-slider-thumb:hover,
+input[type="range"].obs-slider::-webkit-slider-thumb:active {
+  transform: scale(1.16);
+}
+input[type="range"].obs-slider::-moz-range-thumb {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: #38bdf8;
+  border: 1.5px solid #04060b;
+  cursor: pointer;
+}
+
+input[type="range"].obs-slider-amber::-webkit-slider-thumb {
+  background: #f5b942;
+}
+input[type="range"].obs-slider-amber::-moz-range-thumb {
+  background: #f5b942;
+}
+
+/* Clean disclosure summary markers */
+details.obs-details > summary {
+  list-style: none;
+  cursor: pointer;
+}
+details.obs-details > summary::-webkit-details-marker {
+  display: none;
+}
+
+/* Smooth sheet transitions */
+.obs-sheet-panel {
+  transition: transform 0.2s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.16s ease;
+  will-change: transform, opacity;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}
