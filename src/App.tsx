@@ -71,6 +71,7 @@ import { MemorialOverlay } from './components/MemorialOverlay';
 import { MemorialAmbientAudio } from './memorial/MemorialAudio';
 import type { MemorialStage } from './memorial/memorialTypes';
 import { clearSavedLocation, loadSavedLocation, saveLocation } from './utils/geocoding';
+import { preloadHighResEarthTextures } from './engine/EarthTextureLoader';
 
 const DEFAULT_OVERRIDES: ExperimentOverrides = {
   active: false,
@@ -279,6 +280,25 @@ export default function App() {
       window.removeEventListener('focus', syncNow);
       document.removeEventListener('visibilitychange', syncNow);
     };
+  }, []);
+
+  // Quietly warm up authentic NASA Earth textures during idle time on initial app load
+  // so entering the Earth 3D view renders high-resolution maps immediately.
+  useEffect(() => {
+    const start = () => preloadHighResEarthTextures(8);
+    type IdleWindow = Window & {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
+    const idleWin = typeof window !== 'undefined' ? (window as IdleWindow) : null;
+    if (idleWin?.requestIdleCallback) {
+      const id = idleWin.requestIdleCallback(start, { timeout: 1200 });
+      return () => {
+        idleWin.cancelIdleCallback?.(id);
+      };
+    }
+    const timer = window.setTimeout(start, 600);
+    return () => window.clearTimeout(timer);
   }, []);
 
   const activeDate = useMemo(() => new Date(uiDateMs), [uiDateMs]);

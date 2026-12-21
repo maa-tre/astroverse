@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import type { BodyId, QualityLevel } from '../app/types';
 import { BODIES, DEG2RAD } from '../app/constants';
 import { getEarthTextures, getPlanetTexture, getRingTexture } from '../engine/TextureFactory';
-import { loadHighResEarthTextures } from '../engine/EarthTextureLoader';
+import { loadHighResEarthTexturesProgressive, type EarthTextureKey } from '../engine/EarthTextureLoader';
 import {
   createEarthAtmosphereMaterial,
   createEarthCloudMaterial,
@@ -223,10 +223,12 @@ export interface EarthRig {
   updateReferenceCircles: (obliquityDeg: number) => void;
   updateHighlightedLat: (latDeg: number | null) => void;
   updateSubsolarLat: (latDeg: number) => void;
+  flushPendingTexture: () => void;
+  disposeAsync: () => void;
 }
 
 export function createEarthRig(quality: QualityLevel, maxAniso: number): EarthRig {
-  const segs = quality === 'low' ? 64 : quality === 'medium' ? 96 : 128;
+  const segs = quality === 'low' ? 64 : quality === 'high' ? 128 : 96;
   const latSegs = Math.round(segs * 0.75);
   const textures = getEarthTextures(quality, maxAniso);
 
@@ -274,21 +276,58 @@ export function createEarthRig(quality: QualityLevel, maxAniso: number): EarthRi
   atmoMesh.renderOrder = 3;
   spinGroup.add(atmoMesh);
 
-  // Seamlessly upgrade to authentic locally hosted 4K NASA Blue Marble maps
-  void loadHighResEarthTextures(maxAniso).then((nasa) => {
-    if (!nasa) return;
-    surfaceMat.uniforms.uDayMap.value = nasa.dayMap;
-    surfaceMat.uniforms.uNightMap.value = nasa.nightMap;
-    surfaceMat.uniforms.uWaterMap.value = nasa.waterMap;
-    surfaceMat.uniforms.uNormalMap.value = nasa.normalMap;
-    surfaceMat.uniforms.uBumpMap.value = nasa.bumpMap;
-    surfaceMat.uniforms.uCloudMap.value = nasa.cloudMap;
-    surfaceMat.uniforms.uUseRealMaps.value = 1.0;
-    surfaceMat.needsUpdate = true;
+  // Progressively upgrade to authentic 4K NASA Blue Marble maps (1 GPU upload per frame,
+  // zero GLSL shader recompiles since only uniform texture bindings change).
+  let alive = true;
+  let dayReady = false;
+  let waterReady = false;
+  const pendingTextures: Array<{ key: EarthTextureKey; tex: THREE.Texture }> = [];
 
-    cloudMat.uniforms.uCloudMap.value = nasa.cloudMap;
-    cloudMat.needsUpdate = true;
+  const applyEarthTexture = (key: EarthTextureKey, tex: THREE.Texture) => {
+    switch (key) {
+      case 'dayMap':
+        surfaceMat.uniforms.uDayMap.value = tex;
+        dayReady = true;
+        break;
+      case 'waterMap':
+        surfaceMat.uniforms.uWaterMap.value = tex;
+        waterReady = true;
+        break;
+      case 'nightMap':
+        surfaceMat.uniforms.uNightMap.value = tex;
+        break;
+      case 'normalMap':
+        surfaceMat.uniforms.uNormalMap.value = tex;
+        break;
+      case 'bumpMap':
+        surfaceMat.uniforms.uBumpMap.value = tex;
+        break;
+      case 'cloudMap':
+        surfaceMat.uniforms.uCloudMap.value = tex;
+        cloudMat.uniforms.uCloudMap.value = tex;
+        break;
+    }
+    if (dayReady && waterReady) {
+      surfaceMat.uniforms.uUseRealMaps.value = 1.0;
+    }
+  };
+
+  loadHighResEarthTexturesProgressive(maxAniso, (key, tex) => {
+    if (!alive) return;
+    pendingTextures.push({ key, tex });
   });
+
+  const flushPendingTexture = () => {
+    if (!alive || pendingTextures.length === 0) return;
+    // Drain at most one high-resolution texture per frame to prevent GPU upload stalls
+    const next = pendingTextures.shift()!;
+    applyEarthTexture(next.key, next.tex);
+  };
+
+  const disposeAsync = () => {
+    alive = false;
+    pendingTextures.length = 0;
+  };
 
   // Five essential astronomical reference circles (attached to spinGroup so they rotate with Earth)
   const circleRadius = 1.0105;
@@ -933,6 +972,8 @@ export function createEarthRig(quality: QualityLevel, maxAniso: number): EarthRi
     updateReferenceCircles,
     updateHighlightedLat,
     updateSubsolarLat,
+    flushPendingTexture,
+    disposeAsync,
   };
 }
 
@@ -971,16 +1012,31 @@ export interface SimplePlanetRig {
   ringMesh?: THREE.Mesh;
 }
 
-export function createPlanetRig(id: BodyId, maxAniso: number): SimplePlanetRig {
+let sharedWhiteTex: THREE.DataTexture | null = null;
+function getSharedWhiteTexture(): THREE.DataTexture {
+  if (!sharedWhiteTex) {
+    sharedWhiteTex = new THREE.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1);
+    sharedWhiteTex.colorSpace = THREE.SRGBColorSpace;
+    sharedWhiteTex.needsUpdate = true;
+  }
+  return sharedWhiteTex;
+}
+
+export function createPlanetRig(
+  id: BodyId,
+  maxAniso: number,
+  deferTexture = false
+): SimplePlanetRig {
   const data = BODIES[id];
   const root = new THREE.Group();
   const tiltGroup = new THREE.Group();
   tiltGroup.rotation.x = -data.axialTiltDeg * DEG2RAD;
   root.add(tiltGroup);
 
-  const tex = getPlanetTexture(id, maxAniso);
+  const tex = deferTexture ? getSharedWhiteTexture() : getPlanetTexture(id, maxAniso);
   const mat = new THREE.MeshStandardMaterial({
     map: tex,
+    color: deferTexture ? new THREE.Color(data.color) : 0xffffff,
     roughness: id === 'moon' || id === 'mercury' ? 0.92 : id === 'mars' ? 0.85 : 0.72,
     metalness: 0.04,
   });

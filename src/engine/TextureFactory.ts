@@ -61,7 +61,6 @@ function configureTex(tex: THREE.CanvasTexture, isColor: boolean, maxAniso: numb
 
 const textureCache = new Map<string, THREE.CanvasTexture>();
 let earthSetCache: EarthTextureSet | null = null;
-let cachedQuality: QualityLevel | null = null;
 
 /**
  * Generates high-detail procedural equirectangular Earth textures using
@@ -70,10 +69,13 @@ let cachedQuality: QualityLevel | null = null;
  * Zero external image URLs — guaranteed offline & 404-free.
  */
 export function getEarthTextures(quality: QualityLevel, maxAniso = 4): EarthTextureSet {
-  if (earthSetCache && cachedQuality === quality) return earthSetCache;
+  if (earthSetCache) return earthSetCache;
 
-  const w = quality === 'low' ? 512 : quality === 'medium' ? 1024 : 1536;
-  const h = w / 2;
+  // Fast 512x256 instant placeholder while the authentic 4K NASA Blue Marble maps
+  // decode off-thread and stream in progressively (~9x fewer pixels than 1536x768).
+  const w = 512;
+  const h = 256;
+  void quality;
 
   // 1. Rasterize land mask canvas
   const maskCanvas = document.createElement('canvas');
@@ -144,8 +146,8 @@ export function getEarthTextures(quality: QualityLevel, maxAniso = 4): EarthText
       const ang = (x / w) * Math.PI * 2;
       const nx = Math.cos(ang) * 2.5 + 10;
       const ny = Math.sin(ang) * 2.5 + 10;
-      const detail = fbm(nx + (y / h) * 3.1, ny + (y / h) * 4.7, 4);
-      const micro = fbm((x / w) * 18, (y / h) * 9, 3);
+      const detail = fbm(nx + (y / h) * 3.1, ny + (y / h) * 4.7, 3);
+      const micro = fbm((x / w) * 18, (y / h) * 9, 2);
 
       // Mountain ridge proximity
       let mtn = 0;
@@ -229,7 +231,7 @@ export function getEarthTextures(quality: QualityLevel, maxAniso = 4): EarthText
       } else {
         // Ocean bathymetry: coastal cyan-blue shelf -> deep abyssal navy
         const shallow = Math.min(1, shelfVal * 2.1);
-        const bathy = fbm((x / w) * 8, (y / h) * 4, 3);
+        const bathy = detail;
         let r = 8 + shallow * 16 + bathy * 6;
         let g = 28 + shallow * 58 + bathy * 12;
         let b = 68 + shallow * 64 + bathy * 20;
@@ -306,8 +308,8 @@ export function getEarthTextures(quality: QualityLevel, maxAniso = 4): EarthText
     for (let x = 0; x < w; x++) {
       const u = x / w;
       const ang = u * Math.PI * 2;
-      const swirl = Math.sin(v * Math.PI * 6 + fbm(Math.cos(ang) * 2 + 5, Math.sin(ang) * 2 + v * 5, 3) * 4) * 0.08;
-      const n = fbm(Math.cos(ang) * 3.2 + 12 + swirl * 4, Math.sin(ang) * 3.2 + v * 6.5, 4);
+      const swirl = Math.sin(v * Math.PI * 6 + fbm(Math.cos(ang) * 2 + 5, Math.sin(ang) * 2 + v * 5, 2) * 4) * 0.08;
+      const n = fbm(Math.cos(ang) * 3.2 + 12 + swirl * 4, Math.sin(ang) * 3.2 + v * 6.5, 3);
       const density = Math.max(0, Math.min(1, (n + bandBias - 0.52) * 2.7));
       const idx = (y * w + x) * 4;
       cloudImg.data[idx] = 242;
@@ -325,7 +327,6 @@ export function getEarthTextures(quality: QualityLevel, maxAniso = 4): EarthText
     cloudMap: configureTex(new THREE.CanvasTexture(cloudCanvas), true, maxAniso),
     bumpMap: configureTex(new THREE.CanvasTexture(bumpCanvas), false, maxAniso),
   };
-  cachedQuality = quality;
   return earthSetCache;
 }
 
@@ -337,7 +338,7 @@ export function getPlanetTexture(id: BodyId, maxAniso = 4): THREE.CanvasTexture 
   const cached = textureCache.get(key);
   if (cached) return cached;
 
-  const w = id === 'jupiter' || id === 'saturn' ? 1024 : 512;
+  const w = id === 'jupiter' || id === 'saturn' ? 512 : 256;
   const h = w / 2;
   const canvas = document.createElement('canvas');
   canvas.width = w;

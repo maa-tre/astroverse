@@ -30,6 +30,7 @@ import {
   type SurfaceIncidenceResult,
 } from '../astronomy/SurfaceIncidence';
 import { getScaleProfile } from '../engine/ScaleManager';
+import { getPlanetTexture } from '../engine/TextureFactory';
 import {
   createEarthRig,
   createPlanetRig,
@@ -130,6 +131,9 @@ export class ObservatoryEngine {
   private sunRig: SunRig;
   private earthRig: EarthRig;
   private planetRigs: Map<BodyId, SimplePlanetRig> = new Map();
+  private pendingPlanetTextures: BodyId[] = [];
+  private maxAniso = 4;
+  private loopFrameCount = 0;
   private orbitLines: Map<BodyId, THREE.Line> = new Map();
   private moonOrbitLine: THREE.Line;
   private eclipticGrid: THREE.Group;
@@ -251,6 +255,7 @@ export class ObservatoryEngine {
     container.appendChild(this.renderer.domElement);
 
     const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
+    this.maxAniso = maxAniso;
 
     // Main astronomical scene
     this.scene = new THREE.Scene();
@@ -325,8 +330,9 @@ export class ObservatoryEngine {
       'mercury', 'venus', 'moon', 'mars', 'jupiter', 'saturn', 'uranus', 'neptune', 'pluto',
     ];
     for (const id of simpleIds) {
-      const rig = createPlanetRig(id, maxAniso);
+      const rig = createPlanetRig(id, maxAniso, true);
       this.planetRigs.set(id, rig);
+      this.pendingPlanetTextures.push(id);
       this.scene.add(rig.root);
     }
 
@@ -2111,6 +2117,19 @@ export class ObservatoryEngine {
       this.lastRenderTimeMs = now;
 
       const curDateMs = this.simTimeProvider();
+      // Drain at most one progressive Earth NASA map per frame (zero GPU hitch)
+      this.earthRig.flushPendingTexture();
+      // Bake deferred non-Earth procedural planet textures one per frame after initial Earth paint
+      if (this.loopFrameCount >= 2 && this.pendingPlanetTextures.length > 0) {
+        const nextId = this.pendingPlanetTextures.shift()!;
+        const rig = this.planetRigs.get(nextId);
+        if (rig) {
+          const mat = rig.mesh.material as THREE.MeshStandardMaterial;
+          mat.map = getPlanetTexture(nextId, this.maxAniso);
+          mat.color.setHex(0xffffff);
+        }
+      }
+      this.loopFrameCount++;
       this.rebuildOrbitsAndEvents(false);
       this.syncSimulationToScene(curDateMs, deltaSec);
 
@@ -2156,6 +2175,8 @@ export class ObservatoryEngine {
     dom.removeEventListener('webglcontextlost', this.onContextLostBound);
     dom.removeEventListener('webglcontextrestored', this.onContextRestoredBound);
 
+    this.earthRig.disposeAsync();
+    this.pendingPlanetTextures.length = 0;
     this.controls.dispose();
     this.skyControls.dispose();
     this.skyDome.dispose();
