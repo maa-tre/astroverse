@@ -3,6 +3,7 @@ import type { LunarObserverData, ObserverSkyData } from '../app/types';
 import { DEG2RAD } from '../app/constants';
 import { createMoonSurfaceMaterial, loadMoonTexture } from '../shaders/MoonShader';
 import { getPlanetTexture } from '../engine/TextureFactory';
+import { GROUND_OBSERVER_EYE_HEIGHT } from './GroundObserverControls';
 
 export type SkyObservatoryMode = 'sun' | 'moon' | 'combined';
 
@@ -17,6 +18,8 @@ export interface SkyUpdateOptions {
   showSolsticeSunPaths: boolean;
   showMoonPath: boolean;
   showStars: boolean;
+  /** Toggle altitude rings, meridian arcs, degree ticks, intercardinals, and zenith marker */
+  showSkyGuides?: boolean;
   junePath?: Array<{ solarHour: number; altitudeDeg: number; azimuthDeg: number }>;
   decPath?: Array<{ solarHour: number; altitudeDeg: number; azimuthDeg: number }>;
 }
@@ -37,7 +40,25 @@ export interface SkyDomeRig {
   dispose: () => void;
 }
 
-const SKY_RADIUS = 18;
+const SKY_RADIUS = 32;
+const EYE_Y = GROUND_OBSERVER_EYE_HEIGHT;
+
+// Pre-allocated scratch vectors to avoid GC churn during time playback
+const _sunPos = new THREE.Vector3();
+const _sunDir = new THREE.Vector3();
+const _moonPos = new THREE.Vector3();
+const _moonDir = new THREE.Vector3();
+const _colA = new THREE.Color();
+const _colB = new THREE.Color();
+const _colZenith = new THREE.Color();
+const _colHorizon = new THREE.Color();
+const _colSunGlow = new THREE.Color();
+const _colAntiGlow = new THREE.Color();
+const _colGround = new THREE.Color();
+const _colHillFar = new THREE.Color();
+const _colHillMid = new THREE.Color();
+const _colHillNear = new THREE.Color();
+const _colHillHaze = new THREE.Color();
 
 /**
  * Converts local horizontal coordinates (altitude, azimuth in degrees where 0=N, 90=E)
@@ -55,22 +76,55 @@ export function altAzToVec3(altDeg: number, azDeg: number, radius = SKY_RADIUS):
   );
 }
 
-function createCardinalSprite(text: string, color = '#e2e8f0', scale = 1): THREE.Sprite {
+function createCardinalSprite(
+  text: string,
+  color = '#e2e8f0',
+  scale = 1,
+  opacity = 0.72
+): THREE.Sprite {
   const canvas = document.createElement('canvas');
   canvas.width = 160;
   canvas.height = 64;
   const ctx = canvas.getContext('2d')!;
-  ctx.font = '600 30px "IBM Plex Mono", monospace';
+  ctx.font = '500 28px "IBM Plex Mono", monospace';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
+  ctx.shadowColor = 'rgba(0, 0, 0, 0.75)';
+  ctx.shadowBlur = 8;
   ctx.fillStyle = color;
   ctx.fillText(text, 80, 32);
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
-  const mat = new THREE.SpriteMaterial({ map: tex, transparent: true, depthWrite: false });
+  tex.anisotropy = 4;
+  const mat = new THREE.SpriteMaterial({
+    map: tex,
+    transparent: true,
+    opacity,
+    depthWrite: false,
+  });
   const sprite = new THREE.Sprite(mat);
-  sprite.scale.set(2.4 * scale, 0.96 * scale, 1);
+  sprite.scale.set(2.9 * scale, 1.16 * scale, 1);
+  sprite.renderOrder = 6;
   return sprite;
+}
+
+function createSoftStarTexture(): THREE.CanvasTexture {
+  const size = 64;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+  const half = size / 2;
+  const grad = ctx.createRadialGradient(half, half, 0, half, half, half);
+  grad.addColorStop(0.0, 'rgba(255,255,255,1.0)');
+  grad.addColorStop(0.28, 'rgba(255,255,255,0.82)');
+  grad.addColorStop(0.62, 'rgba(220,234,255,0.2)');
+  grad.addColorStop(1.0, 'rgba(220,234,255,0.0)');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, size, size);
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
 }
 
 function createAtmosphereDomeMaterial(): THREE.ShaderMaterial {
@@ -83,6 +137,10 @@ function createAtmosphereDomeMaterial(): THREE.ShaderMaterial {
       uSunDir: { value: new THREE.Vector3(0, 1, 0) },
       uSunGlowColor: { value: new THREE.Color(0xf59e0b) },
       uSunGlowStrength: { value: 0.0 },
+      uAntiGlowColor: { value: new THREE.Color(0x4b3b5c) },
+      uAntiGlowStrength: { value: 0.0 },
+      uMoonDir: { value: new THREE.Vector3(0, 0.5, -1) },
+      uMoonGlowStrength: { value: 0.0 },
     },
     vertexShader: /* glsl */ `
       varying vec3 vDir;
@@ -97,19 +155,43 @@ function createAtmosphereDomeMaterial(): THREE.ShaderMaterial {
       uniform vec3 uSunDir;
       uniform vec3 uSunGlowColor;
       uniform float uSunGlowStrength;
+      uniform vec3 uAntiGlowColor;
+      uniform float uAntiGlowStrength;
+      uniform vec3 uMoonDir;
+      uniform float uMoonGlowStrength;
       varying vec3 vDir;
 
       void main() {
-        float h = clamp(vDir.y, 0.0, 1.0);
-        // Smooth atmospheric optical depth gradient from horizon to zenith
-        float t = pow(h, 0.55);
+        vec3 d = normalize(vDir);
+        float h = clamp(d.y, 0.0, 1.0);
+
+        // Smooth atmospheric optical depth gradient from horizon haze to zenith
+        float t = pow(h, 0.48);
         vec3 col = mix(uHorizonColor, uZenithColor, t);
 
-        // Subtle horizon scattering glow toward Sun azimuth
-        float sunCos = max(0.0, dot(normalize(vDir), normalize(uSunDir)));
-        float mie = pow(sunCos, 6.0) * (1.0 - h * 0.65) * 0.55;
-        float aureole = pow(sunCos, 48.0) * 0.35;
-        col += uSunGlowColor * (mie + aureole) * uSunGlowStrength;
+        // Horizon Rayleigh scattering shelf
+        float shelf = exp(-h * 7.5) * 0.28;
+        col = mix(col, uHorizonColor * 1.12, shelf);
+
+        // Warm forward scattering toward solar azimuth (sunrise / sunset / golden hour)
+        vec3 sd = normalize(uSunDir);
+        float sunCos = max(0.0, dot(d, sd));
+        float horizonBand = exp(-h * 4.2);
+        float mieWide = pow(sunCos, 3.8) * horizonBand * 0.62;
+        float mieTight = pow(sunCos, 16.0) * (0.28 + 0.55 * horizonBand);
+        float aureole = pow(sunCos, 72.0) * 0.4;
+        col += uSunGlowColor * (mieWide + mieTight + aureole) * uSunGlowStrength;
+
+        // Subtle anti-solar twilight band ("Belt of Venus" pink-violet opposite sunset)
+        float antiCos = max(0.0, dot(d, vec3(-sd.x, max(0.08, -sd.y * 0.35), -sd.z)));
+        float antiBand = pow(antiCos, 2.5) * smoothstep(0.0, 0.08, h) * exp(-abs(h - 0.1) * 14.0);
+        col += uAntiGlowColor * antiBand * uAntiGlowStrength;
+
+        // Delicate night lunar halo haze so Moon sits organically in the atmosphere
+        vec3 md = normalize(uMoonDir);
+        float moonCos = max(0.0, dot(d, md));
+        float moonGlow = (pow(moonCos, 12.0) * 0.12 + pow(moonCos, 90.0) * 0.22) * uMoonGlowStrength;
+        col += vec3(0.55, 0.72, 0.94) * moonGlow;
 
         gl_FragColor = vec4(col, 1.0);
       }
@@ -117,18 +199,18 @@ function createAtmosphereDomeMaterial(): THREE.ShaderMaterial {
   });
 }
 
-function buildGlowSprite(hexColor: string): THREE.Sprite {
+function buildGlowSprite(hexColor: string, innerAlpha = 0.9): THREE.Sprite {
   const size = 256;
   const canvas = document.createElement('canvas');
   canvas.width = size;
   canvas.height = size;
   const ctx = canvas.getContext('2d')!;
   const half = size / 2;
-  const grad = ctx.createRadialGradient(half, half, half * 0.08, half, half, half);
-  grad.addColorStop(0, 'rgba(255, 250, 224, 0.92)');
-  grad.addColorStop(0.22, 'rgba(255, 214, 128, 0.42)');
-  grad.addColorStop(0.55, `${hexColor}22`);
-  grad.addColorStop(1, 'rgba(255, 180, 70, 0.0)');
+  const grad = ctx.createRadialGradient(half, half, half * 0.05, half, half, half);
+  grad.addColorStop(0.0, `rgba(255, 251, 235, ${innerAlpha})`);
+  grad.addColorStop(0.18, `rgba(255, 224, 152, ${innerAlpha * 0.5})`);
+  grad.addColorStop(0.48, `${hexColor}28`);
+  grad.addColorStop(1.0, 'rgba(255, 180, 70, 0.0)');
   ctx.fillStyle = grad;
   ctx.fillRect(0, 0, size, size);
   const tex = new THREE.CanvasTexture(canvas);
@@ -143,23 +225,230 @@ function buildGlowSprite(hexColor: string): THREE.Sprite {
   );
 }
 
+interface HillLayerConfig {
+  radius: number;
+  baseAltDeg: number;
+  bottomAltDeg: number;
+  ampDeg: number;
+  phase: number;
+  seedFreqs: [number, number, number, number];
+  hazeMix: number;
+  renderOrder: number;
+}
+
 /**
- * Full 3D local observer sky observatory supporting:
- * - Sun Observatory (realistic atmospheric sky, Sun angular disc, Today & Solstice paths)
- * - Moon Observatory (photorealistic textured Moon with exact live Sun-direction phase lighting)
+ * Generates a subtle 360° concentric horizon ridge ring shaded with atmospheric aerial
+ * perspective so layered hills frame the observer sky organically and occlude setting
+ * celestial bodies below the ridge without jarring geometry edges.
+ */
+function createHillLayer(cfg: HillLayerConfig): {
+  mesh: THREE.Mesh;
+  material: THREE.ShaderMaterial;
+} {
+  const segments = 256;
+  const positions: number[] = [];
+  const uvs: number[] = [];
+  const indices: number[] = [];
+  const [f1, f2, f3, f4] = cfg.seedFreqs;
+
+  const ridgeAltAt = (rad: number): number => {
+    const w =
+      Math.sin(rad * f1 + cfg.phase) * 0.44 +
+      Math.sin(rad * f2 - cfg.phase * 1.37) * 0.28 +
+      Math.cos(rad * f3 + cfg.phase * 2.11) * 0.18 +
+      Math.sin(rad * f4 - cfg.phase * 0.73) * 0.1;
+    // Slight ridge rounding so peaks feel like calm distant hills rather than jagged spikes
+    const shaped = w >= 0 ? Math.pow(w, 0.92) : -Math.pow(-w, 1.08);
+    return cfg.baseAltDeg + shaped * cfg.ampDeg;
+  };
+
+  for (let i = 0; i <= segments; i++) {
+    const u = i / segments;
+    const rad = u * Math.PI * 2;
+    const sinA = Math.sin(rad);
+    const cosA = -Math.cos(rad);
+
+    const topAlt = ridgeAltAt(rad) * DEG2RAD;
+    const botAlt = cfg.bottomAltDeg * DEG2RAD;
+
+    const topY = Math.tan(topAlt) * cfg.radius;
+    const botY = Math.tan(botAlt) * cfg.radius;
+
+    // Top crest vertex (v = 1)
+    positions.push(cfg.radius * sinA, topY, cfg.radius * cosA);
+    uvs.push(u, 1);
+
+    // Bottom skirt vertex (v = 0)
+    positions.push(cfg.radius * sinA, botY, cfg.radius * cosA);
+    uvs.push(u, 0);
+
+    if (i < segments) {
+      const a = i * 2;
+      const b = a + 1;
+      const c = a + 2;
+      const d = a + 3;
+      indices.push(a, b, c, c, b, d);
+    }
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+
+  const material = new THREE.ShaderMaterial({
+    side: THREE.DoubleSide,
+    depthWrite: true,
+    transparent: false,
+    uniforms: {
+      uBaseColor: { value: new THREE.Color(0x090e18) },
+      uHazeColor: { value: new THREE.Color(0x1b2b44) },
+      uSunDir: { value: new THREE.Vector3(0, 0.2, -1) },
+      uRimColor: { value: new THREE.Color(0xf5a25b) },
+      uRimStrength: { value: 0.2 },
+      uHazeMix: { value: cfg.hazeMix },
+    },
+    vertexShader: /* glsl */ `
+      varying vec2 vUv;
+      varying vec3 vLocalDir;
+      void main() {
+        vUv = uv;
+        vLocalDir = normalize(position);
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      uniform vec3 uBaseColor;
+      uniform vec3 uHazeColor;
+      uniform vec3 uSunDir;
+      uniform vec3 uRimColor;
+      uniform float uRimStrength;
+      uniform float uHazeMix;
+      varying vec2 vUv;
+      varying vec3 vLocalDir;
+
+      void main() {
+        // Gentle atmospheric aerial haze climbing toward the ridge crest
+        float crest = smoothstep(0.32, 1.0, vUv.y);
+        vec3 col = mix(uBaseColor, uHazeColor, crest * uHazeMix);
+
+        // Soft solar / twilight rim scattering wrapping around crests near the Sun azimuth
+        vec3 horizDir = normalize(vec3(vLocalDir.x, 0.0, vLocalDir.z));
+        vec3 sunHoriz = normalize(vec3(uSunDir.x, 0.0001, uSunDir.z));
+        float align = max(0.0, dot(horizDir, sunHoriz));
+        float crestEdge = pow(crest, 2.2);
+        col += uRimColor * pow(align, 3.2) * crestEdge * uRimStrength;
+
+        gl_FragColor = vec4(col, 1.0);
+      }
+    `,
+  });
+
+  const mesh = new THREE.Mesh(geo, material);
+  mesh.renderOrder = cfg.renderOrder;
+  return { mesh, material };
+}
+
+/**
+ * Full 3D local ground-observer sky observatory supporting:
+ * - Sun Observatory (physical Rayleigh/Mie atmospheric sky, layered hills, Sun disc & optional paths)
+ * - Moon Observatory (deep astronomical sky, soft lunar halo haze, textured Moon with live Sun-direction phase)
  * - Combined Sky (both Sun & Moon in their exact relative local ENU sky directions)
+ *
+ * Centered precisely at eye height (0, GROUND_OBSERVER_EYE_HEIGHT, 0) for zero parallax error.
  */
 export function createSkyDomeScene(maxAniso = 4): SkyDomeRig {
   const scene = new THREE.Scene();
   const R = SKY_RADIUS;
 
-  // Gradient atmospheric sky dome
-  const skyGeo = new THREE.SphereGeometry(R + 4.5, 64, 36, 0, Math.PI * 2, 0, Math.PI / 2);
-  const skyMat = createAtmosphereDomeMaterial();
-  scene.add(new THREE.Mesh(skyGeo, skyMat));
+  // Root anchored at eye level so all Alt/Az angles match the observer's optical axis exactly
+  const observerRoot = new THREE.Group();
+  observerRoot.position.set(0, EYE_Y, 0);
+  scene.add(observerRoot);
 
-  // Opaque ground plane strictly hiding celestial objects below the horizon
-  const groundGeo = new THREE.CircleGeometry(R + 4.5, 96);
+  // Gradient atmospheric sky dome extending slightly beneath 0° so valleys never reveal clear void
+  const skyGeo = new THREE.SphereGeometry(R + 18, 72, 42, 0, Math.PI * 2, 0, Math.PI * 0.56);
+  const skyMat = createAtmosphereDomeMaterial();
+  const skyMesh = new THREE.Mesh(skyGeo, skyMat);
+  skyMesh.renderOrder = 0;
+  observerRoot.add(skyMesh);
+
+  // Multi-spectral soft round stars on upper hemisphere
+  const starCount = 920;
+  const starPts: number[] = [];
+  const starCols: number[] = [];
+  const palette = [
+    new THREE.Color('#c7dbff'),
+    new THREE.Color('#f1f5f9'),
+    new THREE.Color('#fff4d8'),
+    new THREE.Color('#ffd8b5'),
+  ];
+  let seed = 9187;
+  const rand = () => ((seed = (seed * 16807) % 2147483647) - 1) / 2147483646;
+  for (let i = 0; i < starCount; i++) {
+    const alt = Math.asin(Math.max(0.015, rand())) * (180 / Math.PI);
+    const az = rand() * 360;
+    const p = altAzToVec3(alt, az, R + 14.5);
+    starPts.push(p.x, p.y, p.z);
+    const c = palette[Math.floor(rand() * palette.length)];
+    const b = 0.35 + Math.pow(rand(), 2.3) * 0.65;
+    starCols.push(c.r * b, c.g * b, c.b * b);
+  }
+  const starGeo = new THREE.BufferGeometry();
+  starGeo.setAttribute('position', new THREE.Float32BufferAttribute(starPts, 3));
+  starGeo.setAttribute('color', new THREE.Float32BufferAttribute(starCols, 3));
+  const starSpriteTex = createSoftStarTexture();
+  const starMat = new THREE.PointsMaterial({
+    size: 0.42,
+    map: starSpriteTex,
+    vertexColors: true,
+    transparent: true,
+    opacity: 0.85,
+    depthWrite: false,
+    sizeAttenuation: true,
+    blending: THREE.AdditiveBlending,
+  });
+  const starPoints = new THREE.Points(starGeo, starMat);
+  starPoints.renderOrder = 1;
+  observerRoot.add(starPoints);
+
+  // Subtle 3-layer procedural distant horizon hills blending into horizon glow
+  // Heights are tuned softly around the astronomical horizon so rising/setting Sun & Moon feel grounded
+  const farHill = createHillLayer({
+    radius: R + 5.2,
+    baseAltDeg: 0.5,
+    bottomAltDeg: -10,
+    ampDeg: 2.35,
+    phase: 0.65,
+    seedFreqs: [3, 7, 13, 21],
+    hazeMix: 0.78,
+    renderOrder: 3,
+  });
+  const midHill = createHillLayer({
+    radius: R + 3.0,
+    baseAltDeg: -0.35,
+    bottomAltDeg: -12,
+    ampDeg: 1.45,
+    phase: 2.15,
+    seedFreqs: [4, 9, 15, 25],
+    hazeMix: 0.48,
+    renderOrder: 4,
+  });
+  const nearHill = createHillLayer({
+    radius: R + 1.0,
+    baseAltDeg: -1.35,
+    bottomAltDeg: -16,
+    ampDeg: 0.72,
+    phase: 4.1,
+    seedFreqs: [2, 6, 11, 19],
+    hazeMix: 0.2,
+    renderOrder: 5,
+  });
+  observerRoot.add(farHill.mesh, midHill.mesh, nearHill.mesh);
+
+  // Opaque ground floor beneath the observer closing off the lower hemisphere cleanly
+  const groundGeo = new THREE.CircleGeometry(R + 9, 96);
   const groundMat = new THREE.MeshBasicMaterial({
     color: 0x070a10,
     side: THREE.DoubleSide,
@@ -167,10 +456,27 @@ export function createSkyDomeScene(maxAniso = 4): SkyDomeRig {
   });
   const ground = new THREE.Mesh(groundGeo, groundMat);
   ground.rotation.x = -Math.PI / 2;
-  ground.renderOrder = 2;
-  scene.add(ground);
+  ground.position.y = -3.4;
+  ground.renderOrder = 5;
+  observerRoot.add(ground);
 
-  // Clean subtle horizon compass ring + concentric altitude rings (30°, 60°)
+  // Soft primary cardinal orientation letters (N, E, S, W) always quietly visible along the horizon
+  const majorCardinals: Array<[string, number, string]> = [
+    ['N', 0, '#f87171'],
+    ['E', 90, '#cbd5e1'],
+    ['S', 180, '#cbd5e1'],
+    ['W', 270, '#cbd5e1'],
+  ];
+  for (const [label, az, color] of majorCardinals) {
+    const sp = createCardinalSprite(label, color, 0.92, 0.62);
+    sp.position.copy(altAzToVec3(3.1, az, R + 0.5));
+    observerRoot.add(sp);
+  }
+
+  // Toggleable Sky Guides group (hidden by default for an open, natural ground-observer sky)
+  const guidesGroup = new THREE.Group();
+  observerRoot.add(guidesGroup);
+
   const makeRing = (altDeg: number, color: number, opacity: number) => {
     const pts: THREE.Vector3[] = [];
     for (let az = 0; az <= 360; az += 3) {
@@ -181,25 +487,25 @@ export function createSkyDomeScene(maxAniso = 4): SkyDomeRig {
       new THREE.LineBasicMaterial({ color, transparent: true, opacity, depthWrite: false })
     );
   };
-  scene.add(makeRing(0, 0x38bdf8, 0.58));
-  scene.add(makeRing(30, 0x64748b, 0.18));
-  scene.add(makeRing(60, 0x64748b, 0.14));
+  guidesGroup.add(makeRing(0, 0x38bdf8, 0.5));
+  guidesGroup.add(makeRing(30, 0x94a3b8, 0.2));
+  guidesGroup.add(makeRing(60, 0x94a3b8, 0.16));
 
-  // Cardinal tick marks every 45° around horizon
+  // Cardinal tick marks every 15° around mathematical horizon
   const tickPts: number[] = [];
   for (let az = 0; az < 360; az += 15) {
     const major = az % 90 === 0;
-    const len = major ? 0.85 : az % 45 === 0 ? 0.5 : 0.25;
+    const len = major ? 1.4 : az % 45 === 0 ? 0.85 : 0.42;
     const p1 = altAzToVec3(0, az, R);
     const p2 = altAzToVec3(0, az, R - len);
     tickPts.push(p1.x, p1.y, p1.z, p2.x, p2.y, p2.z);
   }
   const tickGeo = new THREE.BufferGeometry();
   tickGeo.setAttribute('position', new THREE.Float32BufferAttribute(tickPts, 3));
-  scene.add(
+  guidesGroup.add(
     new THREE.LineSegments(
       tickGeo,
-      new THREE.LineBasicMaterial({ color: 0x94a3b8, transparent: true, opacity: 0.35 })
+      new THREE.LineBasicMaterial({ color: 0x94a3b8, transparent: true, opacity: 0.36 })
     )
   );
 
@@ -213,11 +519,11 @@ export function createSkyDomeScene(maxAniso = 4): SkyDomeRig {
     }
     return new THREE.Line(
       new THREE.BufferGeometry().setFromPoints(pts),
-      new THREE.LineBasicMaterial({ color: 0x475569, transparent: true, opacity: 0.22, depthWrite: false })
+      new THREE.LineBasicMaterial({ color: 0x64748b, transparent: true, opacity: 0.24, depthWrite: false })
     );
   };
-  scene.add(makeGreatArc(0));
-  scene.add(makeGreatArc(90));
+  guidesGroup.add(makeGreatArc(0));
+  guidesGroup.add(makeGreatArc(90));
 
   // Zenith vertical line
   const zenithLine = new THREE.Line(
@@ -226,102 +532,63 @@ export function createSkyDomeScene(maxAniso = 4): SkyDomeRig {
       new THREE.Vector3(0, R, 0),
     ]),
     new THREE.LineDashedMaterial({
-      color: 0x64748b,
-      dashSize: 0.45,
-      gapSize: 0.45,
+      color: 0x94a3b8,
+      dashSize: 0.65,
+      gapSize: 0.65,
       transparent: true,
-      opacity: 0.35,
+      opacity: 0.32,
     })
   );
   zenithLine.computeLineDistances();
-  scene.add(zenithLine);
+  guidesGroup.add(zenithLine);
 
-  // Cardinal labels
-  const cardinals: Array<[string, number, string]> = [
-    ['N', 0, '#fb7185'],
-    ['NE', 45, '#64748b'],
-    ['E', 90, '#cbd5e1'],
-    ['SE', 135, '#64748b'],
-    ['S', 180, '#cbd5e1'],
-    ['SW', 225, '#64748b'],
-    ['W', 270, '#cbd5e1'],
-    ['NW', 315, '#64748b'],
+  // Intercardinal markers & ZENITH label inside guides group
+  const interCardinals: Array<[string, number]> = [
+    ['NE', 45],
+    ['SE', 135],
+    ['SW', 225],
+    ['NW', 315],
   ];
-  for (const [label, az, color] of cardinals) {
-    const isMajor = label.length === 1;
-    const sp = createCardinalSprite(label, color, isMajor ? 1.0 : 0.72);
-    sp.position.copy(altAzToVec3(isMajor ? 4.5 : 3.2, az, R + 0.55));
-    scene.add(sp);
+  for (const [label, az] of interCardinals) {
+    const sp = createCardinalSprite(label, '#94a3b8', 0.68, 0.72);
+    sp.position.copy(altAzToVec3(2.8, az, R + 0.45));
+    guidesGroup.add(sp);
   }
-  const zSprite = createCardinalSprite('ZENITH', '#94a3b8', 0.85);
+  const zSprite = createCardinalSprite('ZENITH', '#94a3b8', 0.78, 0.72);
   zSprite.position.set(0, R + 0.9, 0);
-  scene.add(zSprite);
-
-  // Multi-spectral subtle stars on upper hemisphere
-  const starCount = 720;
-  const starPts: number[] = [];
-  const starCols: number[] = [];
-  const palette = [
-    new THREE.Color('#c7dbff'),
-    new THREE.Color('#f1f5f9'),
-    new THREE.Color('#fff4d8'),
-    new THREE.Color('#ffd8b5'),
-  ];
-  let seed = 9187;
-  const rand = () => ((seed = (seed * 16807) % 2147483647) - 1) / 2147483646;
-  for (let i = 0; i < starCount; i++) {
-    const alt = Math.asin(Math.max(0.02, rand())) * (180 / Math.PI);
-    const az = rand() * 360;
-    const p = altAzToVec3(alt, az, R + 2.8);
-    starPts.push(p.x, p.y, p.z);
-    const c = palette[Math.floor(rand() * palette.length)];
-    const b = 0.4 + Math.pow(rand(), 2) * 0.6;
-    starCols.push(c.r * b, c.g * b, c.b * b);
-  }
-  const starGeo = new THREE.BufferGeometry();
-  starGeo.setAttribute('position', new THREE.Float32BufferAttribute(starPts, 3));
-  starGeo.setAttribute('color', new THREE.Float32BufferAttribute(starCols, 3));
-  const starMat = new THREE.PointsMaterial({
-    size: 0.14,
-    vertexColors: true,
-    transparent: true,
-    opacity: 0.85,
-    depthWrite: false,
-  });
-  const starPoints = new THREE.Points(starGeo, starMat);
-  scene.add(starPoints);
+  guidesGroup.add(zSprite);
 
   // Diurnal Sun path arc + markers (Sunrise, Solar Noon, Sunset)
   const pathLine = new THREE.Line(
     new THREE.BufferGeometry(),
-    new THREE.LineBasicMaterial({ color: 0xf59e0b, transparent: true, opacity: 0.82 })
+    new THREE.LineBasicMaterial({ color: 0xf59e0b, transparent: true, opacity: 0.8 })
   );
-  scene.add(pathLine);
+  observerRoot.add(pathLine);
 
   const sunriseDot = new THREE.Mesh(
-    new THREE.SphereGeometry(0.18, 12, 12),
+    new THREE.SphereGeometry(0.28, 12, 12),
     new THREE.MeshBasicMaterial({ color: 0xfbbf24 })
   );
   const sunsetDot = new THREE.Mesh(
-    new THREE.SphereGeometry(0.18, 12, 12),
+    new THREE.SphereGeometry(0.28, 12, 12),
     new THREE.MeshBasicMaterial({ color: 0xf97316 })
   );
   const noonDot = new THREE.Mesh(
-    new THREE.SphereGeometry(0.22, 14, 14),
+    new THREE.SphereGeometry(0.34, 14, 14),
     new THREE.MeshBasicMaterial({ color: 0xfef08a })
   );
   sunriseDot.visible = false;
   sunsetDot.visible = false;
   noonDot.visible = false;
-  scene.add(sunriseDot, sunsetDot, noonDot);
+  observerRoot.add(sunriseDot, sunsetDot, noonDot);
 
   // Solstice comparison Sun paths
   const juneSolsticeLine = new THREE.Line(
     new THREE.BufferGeometry(),
     new THREE.LineDashedMaterial({
       color: 0xfbbf24,
-      dashSize: 0.55,
-      gapSize: 0.35,
+      dashSize: 0.85,
+      gapSize: 0.5,
       transparent: true,
       opacity: 0.55,
     })
@@ -330,15 +597,15 @@ export function createSkyDomeScene(maxAniso = 4): SkyDomeRig {
     new THREE.BufferGeometry(),
     new THREE.LineDashedMaterial({
       color: 0x38bdf8,
-      dashSize: 0.55,
-      gapSize: 0.35,
+      dashSize: 0.85,
+      gapSize: 0.5,
       transparent: true,
       opacity: 0.55,
     })
   );
   juneSolsticeLine.visible = false;
   decSolsticeLine.visible = false;
-  scene.add(juneSolsticeLine, decSolsticeLine);
+  observerRoot.add(juneSolsticeLine, decSolsticeLine);
 
   // Diurnal Moon path arc
   const moonPathLine = new THREE.Line(
@@ -346,39 +613,39 @@ export function createSkyDomeScene(maxAniso = 4): SkyDomeRig {
     new THREE.LineBasicMaterial({ color: 0x94a3b8, transparent: true, opacity: 0.55 })
   );
   moonPathLine.visible = false;
-  scene.add(moonPathLine);
+  observerRoot.add(moonPathLine);
 
-  // Astronomical Sun disc (scaled proportionally to calculated angular diameter!)
-  const sunSphere = new THREE.Mesh(
-    new THREE.SphereGeometry(1, 32, 24),
-    new THREE.MeshBasicMaterial({ color: 0xfff8dc })
-  );
-  const sunGlow = new THREE.Mesh(
-    new THREE.SphereGeometry(1.35, 24, 18),
-    new THREE.MeshBasicMaterial({
-      color: 0xf59e0b,
-      transparent: true,
-      opacity: 0.22,
-      depthWrite: false,
-    })
-  );
-  const sunCorona = buildGlowSprite('#f59e0b');
-  sunCorona.scale.set(2.4, 2.4, 1);
-  scene.add(sunSphere, sunGlow, sunCorona);
+  // Astronomical Sun disc placed BEHIND layered hills so sunsets & sunrises dip naturally behind terrain
+  const sunSphereMat = new THREE.MeshBasicMaterial({ color: 0xfff8dc });
+  const sunSphere = new THREE.Mesh(new THREE.SphereGeometry(1, 32, 24), sunSphereMat);
+  sunSphere.renderOrder = 2;
+
+  const sunGlowMat = new THREE.MeshBasicMaterial({
+    color: 0xf59e0b,
+    transparent: true,
+    opacity: 0.24,
+    depthWrite: false,
+  });
+  const sunGlow = new THREE.Mesh(new THREE.SphereGeometry(1.35, 24, 18), sunGlowMat);
+  sunGlow.renderOrder = 2;
+
+  const sunCorona = buildGlowSprite('#f59e0b', 0.92);
+  sunCorona.renderOrder = 2;
+  observerRoot.add(sunSphere, sunGlow, sunCorona);
 
   // Photorealistic 3D Moon with real surface texture + live Sun-direction phase shader
   const fallbackMoonTex = getPlanetTexture('moon', maxAniso);
   const moonMat = createMoonSurfaceMaterial(fallbackMoonTex);
   const moonMesh = new THREE.Mesh(new THREE.SphereGeometry(1, 64, 48), moonMat);
-  scene.add(moonMesh);
+  moonMesh.renderOrder = 2;
+  observerRoot.add(moonMesh);
 
+  let disposed = false;
   void loadMoonTexture(maxAniso).then((tex) => {
-    if (!tex) return;
+    if (!tex || disposed) return;
     moonMat.uniforms.uMap.value = tex;
-    moonMat.needsUpdate = true;
   });
 
-  // Helper to clip diurnal paths nicely above horizon (still keep slight fade below)
   const setArcPoints = (
     line: THREE.Line,
     ptsData: Array<{ altitudeDeg: number; azimuthDeg: number }>,
@@ -397,59 +664,142 @@ export function createSkyDomeScene(maxAniso = 4): SkyDomeRig {
     if (isDashed) line.computeLineDistances();
   };
 
-  const applySkyPalette = (sunAltDeg: number, sunPos: THREE.Vector3, mode: SkyObservatoryMode, showStars: boolean) => {
-    const sunDir = sunPos.clone().normalize();
-    skyMat.uniforms.uSunDir.value.copy(sunDir);
+  const applyHillColors = (
+    sunDirNorm: THREE.Vector3,
+    horizonCol: THREE.Color,
+    groundCol: THREE.Color,
+    rimCol: THREE.Color,
+    rimStrength: number
+  ) => {
+    // 3 progressively darker silhouettes from distant ridge to near contour
+    _colHillFar.copy(groundCol).lerp(horizonCol, 0.36);
+    _colHillMid.copy(groundCol).lerp(horizonCol, 0.21);
+    _colHillNear.copy(groundCol).lerp(horizonCol, 0.08);
+    _colHillHaze.copy(horizonCol);
+
+    const layers = [
+      { mat: farHill.material, base: _colHillFar, rimMult: 1.0 },
+      { mat: midHill.material, base: _colHillMid, rimMult: 0.58 },
+      { mat: nearHill.material, base: _colHillNear, rimMult: 0.24 },
+    ];
+    for (const l of layers) {
+      l.mat.uniforms.uBaseColor.value.copy(l.base);
+      l.mat.uniforms.uHazeColor.value.copy(_colHillHaze);
+      l.mat.uniforms.uSunDir.value.copy(sunDirNorm);
+      l.mat.uniforms.uRimColor.value.copy(rimCol);
+      l.mat.uniforms.uRimStrength.value = rimStrength * l.rimMult;
+    }
+  };
+
+  const applySkyPalette = (
+    sunAltDeg: number,
+    sunPosLocal: THREE.Vector3,
+    moonPosLocal: THREE.Vector3,
+    moonUp: boolean,
+    mode: SkyObservatoryMode,
+    showStars: boolean
+  ) => {
+    _sunDir.copy(sunPosLocal).normalize();
+    _moonDir.copy(moonPosLocal).normalize();
+    skyMat.uniforms.uSunDir.value.copy(_sunDir);
+    skyMat.uniforms.uMoonDir.value.copy(_moonDir);
 
     if (mode === 'moon') {
-      // Dedicated Moon observatory keeps a crisp deep dark astronomical sky for maximum lunar contrast
-      skyMat.uniforms.uZenithColor.value.setHex(0x03050a);
-      skyMat.uniforms.uHorizonColor.value.setHex(0x0a111f);
+      // Deep obsidian-indigo sky for razor-sharp lunar contrast with soft moonlight horizon haze
+      _colZenith.setHex(0x03060c);
+      _colHorizon.setHex(0x0c1526);
+      _colSunGlow.setHex(0x64748b);
+      _colAntiGlow.setHex(0x162138);
+      _colGround.setHex(0x04070d);
+
+      skyMat.uniforms.uZenithColor.value.copy(_colZenith);
+      skyMat.uniforms.uHorizonColor.value.copy(_colHorizon);
+      skyMat.uniforms.uSunGlowColor.value.copy(_colSunGlow);
       skyMat.uniforms.uSunGlowStrength.value = 0.04;
-      groundMat.color.setHex(0x06080d);
-      starMat.opacity = showStars ? 0.88 : 0.0;
+      skyMat.uniforms.uAntiGlowStrength.value = 0.0;
+      skyMat.uniforms.uMoonGlowStrength.value = moonUp ? 0.85 : 0.0;
+      groundMat.color.copy(_colGround);
+
+      applyHillColors(_moonDir, _colHorizon, _colGround, _colSunGlow.setHex(0x6b8cb8), moonUp ? 0.3 : 0.04);
+
+      starMat.opacity = showStars ? 0.9 : 0.0;
       starPoints.visible = showStars;
       return;
     }
 
-    if (sunAltDeg > 14) {
-      skyMat.uniforms.uZenithColor.value.setHex(0x0d2d5c);
-      skyMat.uniforms.uHorizonColor.value.setHex(0x4b7cb3);
-      skyMat.uniforms.uSunGlowColor.value.setHex(0xffe6b3);
-      skyMat.uniforms.uSunGlowStrength.value = 0.65;
-      groundMat.color.setHex(0x11191a);
-      starMat.opacity = 0.0;
-    } else if (sunAltDeg > 2) {
-      const f = (sunAltDeg - 2) / 12;
-      skyMat.uniforms.uZenithColor.value.setHex(0x14264a).lerp(new THREE.Color(0x0d2d5c), f);
-      skyMat.uniforms.uHorizonColor.value.setHex(0x9a5634).lerp(new THREE.Color(0x4b7cb3), f);
-      skyMat.uniforms.uSunGlowColor.value.setHex(0xffb36b);
-      skyMat.uniforms.uSunGlowStrength.value = 0.85;
-      groundMat.color.setHex(0x0e1316);
-      starMat.opacity = showStars ? Math.max(0, (1 - f) * 0.15) : 0;
+    let sunGlowStrength = 0;
+    let antiGlowStrength = 0;
+    let rimStrength = 0.14;
+    let starOpacity = 0;
+
+    if (sunAltDeg > 16) {
+      _colZenith.setHex(0x0b2c5e);
+      _colHorizon.setHex(0x5282b8);
+      _colSunGlow.setHex(0xffe8ba);
+      _colAntiGlow.setHex(0x5c7ca3);
+      _colGround.setHex(0x10181f);
+      sunGlowStrength = 0.62;
+      rimStrength = 0.25;
+      starOpacity = 0;
+    } else if (sunAltDeg > 3) {
+      const f = (sunAltDeg - 3) / 13;
+      _colZenith.copy(_colA.setHex(0x14294d)).lerp(_colB.setHex(0x0b2c5e), f);
+      _colHorizon.copy(_colA.setHex(0xb3643b)).lerp(_colB.setHex(0x5282b8), f);
+      _colSunGlow.copy(_colA.setHex(0xffb466)).lerp(_colB.setHex(0xffe8ba), f);
+      _colAntiGlow.setHex(0x88627a);
+      _colGround.copy(_colA.setHex(0x0c1118)).lerp(_colB.setHex(0x10181f), f);
+      sunGlowStrength = 0.82 + (1 - f) * 0.22;
+      antiGlowStrength = (1 - f) * 0.45;
+      rimStrength = 0.48 - f * 0.2;
+      starOpacity = Math.max(0, (1 - f) * 0.12);
     } else if (sunAltDeg > -6) {
-      const f = (sunAltDeg + 6) / 8;
-      skyMat.uniforms.uZenithColor.value.setHex(0x091124).lerp(new THREE.Color(0x14264a), f);
-      skyMat.uniforms.uHorizonColor.value.setHex(0x422a3a).lerp(new THREE.Color(0x9a5634), f);
-      skyMat.uniforms.uSunGlowColor.value.setHex(0xf97316);
-      skyMat.uniforms.uSunGlowStrength.value = 0.35 + f * 0.45;
-      groundMat.color.setHex(0x090c11);
-      starMat.opacity = showStars ? 0.55 - f * 0.35 : 0;
-    } else if (sunAltDeg > -14) {
-      const f = (sunAltDeg + 14) / 8;
-      skyMat.uniforms.uZenithColor.value.setHex(0x04070e).lerp(new THREE.Color(0x091124), f);
-      skyMat.uniforms.uHorizonColor.value.setHex(0x0f172a).lerp(new THREE.Color(0x422a3a), f);
-      skyMat.uniforms.uSunGlowColor.value.setHex(0x9a3412);
-      skyMat.uniforms.uSunGlowStrength.value = f * 0.25;
-      groundMat.color.setHex(0x06080d);
-      starMat.opacity = showStars ? 0.88 - f * 0.3 : 0;
+      const f = (sunAltDeg + 6) / 9;
+      _colZenith.copy(_colA.setHex(0x081024)).lerp(_colB.setHex(0x14294d), f);
+      _colHorizon.copy(_colA.setHex(0x4b2e42)).lerp(_colB.setHex(0xb3643b), f);
+      _colSunGlow.copy(_colA.setHex(0xf97316)).lerp(_colB.setHex(0xffb466), f);
+      _colAntiGlow.setHex(0x5e3d62);
+      _colGround.copy(_colA.setHex(0x070a11)).lerp(_colB.setHex(0x0c1118), f);
+      sunGlowStrength = 0.42 + f * 0.52;
+      antiGlowStrength = 0.55 - Math.abs(f - 0.55) * 0.4;
+      rimStrength = 0.34 + f * 0.2;
+      starOpacity = 0.62 - f * 0.45;
+    } else if (sunAltDeg > -15) {
+      const f = (sunAltDeg + 15) / 9;
+      _colZenith.copy(_colA.setHex(0x03060c)).lerp(_colB.setHex(0x081024), f);
+      _colHorizon.copy(_colA.setHex(0x0e1628)).lerp(_colB.setHex(0x4b2e42), f);
+      _colSunGlow.setHex(0x9a3412);
+      _colAntiGlow.setHex(0x2d2440);
+      _colGround.copy(_colA.setHex(0x04070d)).lerp(_colB.setHex(0x070a11), f);
+      sunGlowStrength = f * 0.32;
+      antiGlowStrength = f * 0.22;
+      rimStrength = 0.08 + f * 0.22;
+      starOpacity = 0.92 - f * 0.3;
     } else {
-      skyMat.uniforms.uZenithColor.value.setHex(0x03050a);
-      skyMat.uniforms.uHorizonColor.value.setHex(0x0a101d);
-      skyMat.uniforms.uSunGlowStrength.value = 0.0;
-      groundMat.color.setHex(0x05070b);
-      starMat.opacity = showStars ? 0.92 : 0;
+      _colZenith.setHex(0x03060c);
+      _colHorizon.setHex(0x0b1322);
+      _colSunGlow.setHex(0x5b7599);
+      _colAntiGlow.setHex(0x162138);
+      _colGround.setHex(0x04070d);
+      sunGlowStrength = 0;
+      rimStrength = moonUp ? 0.22 : 0.04;
+      starOpacity = 0.92;
     }
+
+    skyMat.uniforms.uZenithColor.value.copy(_colZenith);
+    skyMat.uniforms.uHorizonColor.value.copy(_colHorizon);
+    skyMat.uniforms.uSunGlowColor.value.copy(_colSunGlow);
+    skyMat.uniforms.uSunGlowStrength.value = sunGlowStrength;
+    skyMat.uniforms.uAntiGlowColor.value.copy(_colAntiGlow);
+    skyMat.uniforms.uAntiGlowStrength.value = antiGlowStrength;
+    skyMat.uniforms.uMoonGlowStrength.value =
+      mode === 'combined' && moonUp && sunAltDeg < -2 ? 0.65 : 0.0;
+
+    groundMat.color.copy(_colGround);
+
+    const hillLightDir = sunAltDeg < -14 && moonUp ? _moonDir : _sunDir;
+    applyHillColors(hillLightDir, _colHorizon, _colGround, _colSunGlow, rimStrength);
+
+    starMat.opacity = showStars ? starOpacity : 0;
     starPoints.visible = showStars && starMat.opacity > 0.02;
   };
 
@@ -463,57 +813,62 @@ export function createSkyDomeScene(maxAniso = 4): SkyDomeRig {
       showSolsticeSunPaths,
       showMoonPath,
       showStars,
+      showSkyGuides = false,
       junePath,
       decPath,
     } = opts;
 
-    const sunDist = R - 0.5;
-    const sunPos = altAzToVec3(sky.altitudeDeg, sky.azimuthDeg, sunDist);
-    const sunUp = sky.altitudeDeg > -0.833;
+    guidesGroup.visible = showSkyGuides;
+
+    // Place Sun beyond the layered ridge sphere so sunset/sunrise naturally tuck behind hills
+    const sunDist = R + 11.2;
+    _sunPos.copy(altAzToVec3(sky.altitudeDeg, sky.azimuthDeg, sunDist));
+    const sunUp = sky.altitudeDeg > -2.5;
     const showSunObj = (mode === 'sun' || mode === 'combined') && sunUp;
 
-    // Realistic apparent angular diameter scaled for clear sky dome readability
-    const sunRadius = Math.max(0.24, Math.min(0.62, (sunAngularDiameterArcmin / 32.0) * 0.36));
-    sunSphere.position.copy(sunPos);
+    // Slight warm golden tint as Sun drops toward the horizon
+    const lowSunT = THREE.MathUtils.clamp((sky.altitudeDeg + 1) / 14, 0, 1);
+    sunSphereMat.color.copy(_colA.setHex(0xffcb80)).lerp(_colB.setHex(0xfff9e6), lowSunT);
+    sunGlowMat.color.copy(_colA.setHex(0xf97316)).lerp(_colB.setHex(0xfbbf24), lowSunT);
+
+    const sunRadius = Math.max(0.52, Math.min(1.32, (sunAngularDiameterArcmin / 32.0) * 0.88));
+    sunSphere.position.copy(_sunPos);
     sunSphere.scale.setScalar(sunRadius);
     sunSphere.visible = showSunObj;
 
-    sunGlow.position.copy(sunPos);
-    sunGlow.scale.setScalar(sunRadius * 1.4);
+    sunGlow.position.copy(_sunPos);
+    sunGlow.scale.setScalar(sunRadius * 1.48);
     sunGlow.visible = showSunObj;
 
-    sunCorona.position.copy(sunPos);
-    sunCorona.scale.setScalar(sunRadius * 5.6);
+    sunCorona.position.copy(_sunPos);
+    sunCorona.scale.setScalar(sunRadius * (5.4 + (1 - lowSunT) * 1.8));
     sunCorona.visible = showSunObj;
 
     // Moon exact topocentric position & true Sun-direction phase illumination
-    const moonDist = R - 0.9;
-    const moonPos = altAzToVec3(lunar.altitudeDeg, lunar.azimuthDeg, moonDist);
-    const moonUp = lunar.altitudeDeg > -0.25;
+    const moonDist = R + 10.6;
+    _moonPos.copy(altAzToVec3(lunar.altitudeDeg, lunar.azimuthDeg, moonDist));
+    const moonUp = lunar.altitudeDeg > -2.5;
     const showMoonObj = (mode === 'moon' || mode === 'combined') && moonUp;
 
-    // Scale Moon proportional to calculated angular diameter (slightly larger in Moon-only view for crater inspection)
-    const baseMoonR = (lunar.angularDiameterArcmin / 31.0) * (mode === 'moon' ? 1.15 : 0.42);
-    moonMesh.position.copy(moonPos);
+    // Scale Moon proportional to calculated angular diameter (generous in Moon mode for surface inspection)
+    const baseMoonR = (lunar.angularDiameterArcmin / 31.0) * (mode === 'moon' ? 2.65 : 0.98);
+    moonMesh.position.copy(_moonPos);
     moonMesh.scale.setScalar(baseMoonR);
     moonMesh.visible = showMoonObj;
 
-    // Rotate Moon near-side gently to face observer while illuminating strictly from true Sun vector
-    moonMesh.lookAt(0, 0, 0);
-    moonMat.uniforms.uSunDir.value.set(
-      lunar.sunDirInSky.x,
-      lunar.sunDirInSky.y,
-      lunar.sunDirInSky.z
-    ).normalize();
-    moonMat.uniforms.uEarthshine.value = mode === 'moon' ? 0.036 : 0.015;
+    // Rotate Moon near-side gently to face eye level while illuminating strictly from true Sun vector
+    moonMesh.lookAt(0, EYE_Y, 0);
+    moonMat.uniforms.uSunDir.value
+      .set(lunar.sunDirInSky.x, lunar.sunDirInSky.y, lunar.sunDirInSky.z)
+      .normalize();
+    moonMat.uniforms.uEarthshine.value = mode === 'moon' ? 0.042 : 0.018;
 
-    // Sun path arc + key point markers
+    // Sun diurnal path arc + key point markers
     const showSunArc = (mode === 'sun' || mode === 'combined') && showTodaySunPath;
     pathLine.visible = showSunArc;
     if (showSunArc) {
-      setArcPoints(pathLine, sky.diurnalPath, R - 0.15, false);
+      setArcPoints(pathLine, sky.diurnalPath, R - 0.25, false);
 
-      // Mark sunrise, solar noon (peak alt), and sunset along today's arc
       let peakPt = sky.diurnalPath[0];
       let srPt: (typeof sky.diurnalPath)[number] | null = null;
       let ssPt: (typeof sky.diurnalPath)[number] | null = null;
@@ -527,13 +882,15 @@ export function createSkyDomeScene(maxAniso = 4): SkyDomeRig {
         }
       }
       noonDot.visible = peakPt.altitudeDeg > -0.833;
-      if (noonDot.visible) noonDot.position.copy(altAzToVec3(peakPt.altitudeDeg, peakPt.azimuthDeg, R - 0.12));
+      if (noonDot.visible) {
+        noonDot.position.copy(altAzToVec3(peakPt.altitudeDeg, peakPt.azimuthDeg, R - 0.2));
+      }
 
       sunriseDot.visible = Boolean(srPt);
-      if (srPt) sunriseDot.position.copy(altAzToVec3(0.4, srPt.azimuthDeg, R - 0.12));
+      if (srPt) sunriseDot.position.copy(altAzToVec3(0.4, srPt.azimuthDeg, R - 0.2));
 
       sunsetDot.visible = Boolean(ssPt);
-      if (ssPt) sunsetDot.position.copy(altAzToVec3(0.4, ssPt.azimuthDeg, R - 0.12));
+      if (ssPt) sunsetDot.position.copy(altAzToVec3(0.4, ssPt.azimuthDeg, R - 0.2));
     } else {
       sunriseDot.visible = false;
       sunsetDot.visible = false;
@@ -544,44 +901,60 @@ export function createSkyDomeScene(maxAniso = 4): SkyDomeRig {
     const showSolPaths = (mode === 'sun' || mode === 'combined') && showSolsticeSunPaths;
     juneSolsticeLine.visible = showSolPaths && Boolean(junePath && junePath.length > 0);
     decSolsticeLine.visible = showSolPaths && Boolean(decPath && decPath.length > 0);
-    if (showSolPaths && junePath) setArcPoints(juneSolsticeLine, junePath, R - 0.25, true);
-    if (showSolPaths && decPath) setArcPoints(decSolsticeLine, decPath, R - 0.28, true);
+    if (showSolPaths && junePath) setArcPoints(juneSolsticeLine, junePath, R - 0.4, true);
+    if (showSolPaths && decPath) setArcPoints(decSolsticeLine, decPath, R - 0.5, true);
 
     // Moon diurnal path arc
     const showMArc = (mode === 'moon' || mode === 'combined') && showMoonPath;
     moonPathLine.visible = showMArc;
     if (showMArc) {
-      setArcPoints(moonPathLine, lunar.diurnalPath, R - 0.2, false);
+      setArcPoints(moonPathLine, lunar.diurnalPath, R - 0.3, false);
     }
 
-    applySkyPalette(sky.altitudeDeg, sunPos, mode, showStars);
+    applySkyPalette(sky.altitudeDeg, _sunPos, _moonPos, moonUp, mode, showStars);
   };
 
   // Backward-compatible quick updater for ObservatoryEngine's existing Stand-on-Earth mode
   const updateFromSky = (sky: ObserverSkyData) => {
-    const sunPos = altAzToVec3(sky.altitudeDeg, sky.azimuthDeg, R - 0.5);
-    const isUp = sky.altitudeDeg > -0.833;
-    sunSphere.position.copy(sunPos);
-    sunSphere.scale.setScalar(0.42);
+    guidesGroup.visible = true;
+    _sunPos.copy(altAzToVec3(sky.altitudeDeg, sky.azimuthDeg, R + 11.2));
+    _moonPos.set(0, -1, 0);
+    const isUp = sky.altitudeDeg > -2.5;
+    sunSphere.position.copy(_sunPos);
+    sunSphere.scale.setScalar(0.96);
     sunSphere.visible = isUp;
-    sunGlow.position.copy(sunPos);
-    sunGlow.scale.setScalar(0.62);
+    sunGlow.position.copy(_sunPos);
+    sunGlow.scale.setScalar(1.42);
     sunGlow.visible = isUp;
-    sunCorona.position.copy(sunPos);
-    sunCorona.scale.setScalar(2.4);
+    sunCorona.position.copy(_sunPos);
+    sunCorona.scale.setScalar(5.4);
     sunCorona.visible = isUp;
     moonMesh.visible = false;
     pathLine.visible = true;
-    setArcPoints(pathLine, sky.diurnalPath, R - 0.15, false);
-    applySkyPalette(sky.altitudeDeg, sunPos, 'sun', true);
+    setArcPoints(pathLine, sky.diurnalPath, R - 0.25, false);
+    applySkyPalette(sky.altitudeDeg, _sunPos, _moonPos, false, 'sun', true);
   };
 
   const dispose = () => {
+    disposed = true;
+    starSpriteTex.dispose();
+    const seenMats = new Set<THREE.Material>();
+    const seenGeos = new Set<THREE.BufferGeometry>();
     scene.traverse((obj) => {
-      if ((obj as THREE.Mesh).geometry) (obj as THREE.Mesh).geometry.dispose();
+      const geo = (obj as THREE.Mesh).geometry;
+      if (geo && !seenGeos.has(geo)) {
+        seenGeos.add(geo);
+        geo.dispose();
+      }
       const mat = (obj as THREE.Mesh).material;
-      if (Array.isArray(mat)) mat.forEach((m) => m.dispose());
-      else if (mat) mat.dispose();
+      const list = Array.isArray(mat) ? mat : mat ? [mat] : [];
+      for (const m of list) {
+        if (seenMats.has(m)) continue;
+        seenMats.add(m);
+        const map = (m as THREE.SpriteMaterial | THREE.MeshBasicMaterial).map;
+        if (map && map !== fallbackMoonTex) map.dispose();
+        m.dispose();
+      }
     });
   };
 
@@ -596,8 +969,8 @@ export function createSkyDomeScene(maxAniso = 4): SkyDomeRig {
     groundMat,
     updateFromSky,
     updateFull,
-    getSunWorldPos: () => sunSphere.position.clone(),
-    getMoonWorldPos: () => moonMesh.position.clone(),
+    getSunWorldPos: () => sunSphere.getWorldPosition(new THREE.Vector3()),
+    getMoonWorldPos: () => moonMesh.getWorldPosition(new THREE.Vector3()),
     dispose,
   };
 }

@@ -1,10 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
-import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import {
   ChevronDown,
   ChevronUp,
   Compass,
+  Grid,
   Maximize2,
   Minimize2,
   Minus,
@@ -19,7 +19,10 @@ import { computeObserverSky, computeSolarPathForDeclination } from '../astronomy
 import { computeLunarObserverData } from '../astronomy/LunarObserverMath';
 import { getSolsticeDatesForYear } from '../astronomy/AstronomicalEvents';
 import {
-  altAzToVec3,
+  createGroundObserverControls,
+  type GroundObserverControls,
+} from '../objects/GroundObserverControls';
+import {
   createSkyDomeScene,
   type SkyDomeRig,
   type SkyObservatoryMode,
@@ -97,15 +100,17 @@ export function SkyObservatoryView({
   const rendererRef = useRef<THREE.WebGLRenderer | null>(null);
   const rigRef = useRef<SkyDomeRig | null>(null);
   const cameraRef = useRef<THREE.PerspectiveCamera | null>(null);
-  const controlsRef = useRef<OrbitControls | null>(null);
+  const controlsRef = useRef<GroundObserverControls | null>(null);
+  const resetHandlerRef = useRef<() => void>(() => {});
 
-  const [heading, setHeading] = useState({ az: 180, alt: 20 });
+  const [heading, setHeading] = useState({ az: 180, alt: 20, fov: 56 });
   const [isFullscreen, setIsFullscreen] = useState(false);
 
-  // Sky view toggles
-  const [showTodaySunPath, setShowTodaySunPath] = useState(true);
+  // Sky view toggles — clean natural sky by default; reveal arcs/rings on demand
+  const [showSkyGuides, setShowSkyGuides] = useState(false);
+  const [showTodaySunPath, setShowTodaySunPath] = useState(false);
   const [showSolsticePaths, setShowSolsticePaths] = useState(false);
-  const [showMoonPath, setShowMoonPath] = useState(true);
+  const [showMoonPath, setShowMoonPath] = useState(false);
   const [showStars, setShowStars] = useState(true);
   const [useRefraction, setUseRefraction] = useState(true);
 
@@ -154,47 +159,78 @@ export function SkyObservatoryView({
     renderer.setPixelRatio(computeSkyDpr(quality, w));
     renderer.setSize(w, h);
     renderer.setClearColor(0x04070e, 1);
-    renderer.domElement.style.touchAction = 'none';
-    renderer.domElement.classList.add('obs-touch-canvas');
+    renderer.domElement.tabIndex = 0;
+    renderer.domElement.setAttribute(
+      'aria-label',
+      'Interactive ground-observer sky view. Drag to look around, scroll or pinch to zoom, press G to toggle sky guides, R to center.'
+    );
+    renderer.domElement.classList.add(
+      'obs-touch-canvas',
+      'outline-none',
+      'focus-visible:ring-1',
+      'focus-visible:ring-sky-400/70',
+      'focus-visible:ring-inset'
+    );
     rendererRef.current = renderer;
     container.appendChild(renderer.domElement);
 
     const aspect = w / Math.max(1, h);
     const portraitBoost = aspect < 1 ? Math.min(18, (1 - aspect) * 28) : 0;
-    const camera = new THREE.PerspectiveCamera(54 + portraitBoost, aspect, 0.1, 120);
-    camera.position.set(0, 1.35, 0.01);
+    const baseFov = (mode === 'moon' ? 46 : mode === 'combined' ? 62 : 56) + portraitBoost;
+    const camera = new THREE.PerspectiveCamera(baseFov, aspect, 0.1, 140);
     cameraRef.current = camera;
 
-    const controls = new OrbitControls(camera, renderer.domElement);
-    controls.enablePan = false;
-    controls.enableDamping = true;
-    controls.dampingFactor = 0.08;
-    controls.rotateSpeed = -0.45;
-    controls.minDistance = 0.5;
-    controls.maxDistance = 12;
-    controls.target.set(0, 3.2, -8);
-    controls.update();
+    const initTarget =
+      mode === 'sun'
+        ? { alt: sky.altitudeDeg > -2 ? sky.altitudeDeg : 14, az: sky.azimuthDeg }
+        : mode === 'moon'
+          ? { alt: lunar.altitudeDeg > -2 ? lunar.altitudeDeg : 18, az: lunar.azimuthDeg }
+          : {
+              alt: Math.max(
+                12,
+                Math.min(
+                  58,
+                  (Math.max(0, sky.altitudeDeg) + Math.max(0, lunar.altitudeDeg)) * 0.5 + 8
+                )
+              ),
+              az: sky.altitudeDeg > -2 ? sky.azimuthDeg : lunar.azimuthDeg,
+            };
+
+    const controls = createGroundObserverControls({
+      camera,
+      domElement: renderer.domElement,
+      initialAzDeg: initTarget.az,
+      initialAltDeg: initTarget.alt,
+      initialFovDeg: baseFov,
+      onToggleGuides: () => setShowSkyGuides((v) => !v),
+      onResetView: () => resetHandlerRef.current(),
+    });
     controlsRef.current = controls;
 
     const rig = createSkyDomeScene(renderer.capabilities.getMaxAnisotropy());
     rigRef.current = rig;
 
     let raf = 0;
+    let prevNow = performance.now();
     let lastHeadingEmit = 0;
-    const dir = new THREE.Vector3();
 
-    const animate = () => {
+    const animate = (now: number) => {
       raf = requestAnimationFrame(animate);
-      controls.update();
+      const dt = Math.min(0.05, Math.max(0.001, (now - prevNow) / 1000));
+      prevNow = now;
+      controls.update(dt);
       renderer.render(rig.scene, camera);
 
-      const now = performance.now();
-      if (now - lastHeadingEmit > 140) {
+      if (now - lastHeadingEmit > 90) {
         lastHeadingEmit = now;
-        camera.getWorldDirection(dir);
-        const alt = Math.asin(Math.max(-1, Math.min(1, dir.y))) * (180 / Math.PI);
-        const az = ((Math.atan2(dir.x, -dir.z) * 180) / Math.PI + 360) % 360;
-        setHeading({ az, alt });
+        const hState = controls.getHeading();
+        setHeading((prev) =>
+          Math.abs(prev.az - hState.azDeg) < 0.25 &&
+          Math.abs(prev.alt - hState.altDeg) < 0.25 &&
+          Math.abs(prev.fov - hState.fovDeg) < 0.2
+            ? prev
+            : { az: hState.azDeg, alt: hState.altDeg, fov: hState.fovDeg }
+        );
       }
     };
     raf = requestAnimationFrame(animate);
@@ -217,6 +253,7 @@ export function SkyObservatoryView({
       ro?.disconnect();
       window.removeEventListener('resize', handleResize);
       controls.dispose();
+      controlsRef.current = null;
       rig.dispose();
       renderer.dispose();
       rendererRef.current = null;
@@ -259,6 +296,7 @@ export function SkyObservatoryView({
       showSolsticeSunPaths: showSolsticePaths,
       showMoonPath,
       showStars,
+      showSkyGuides,
       junePath: solsticePaths.junePath,
       decPath: solsticePaths.decPath,
     });
@@ -273,33 +311,29 @@ export function SkyObservatoryView({
     showSolsticePaths,
     showMoonPath,
     showStars,
+    showSkyGuides,
     solsticePaths,
   ]);
 
-  const lookAtAltAz = (altDeg: number, azDeg: number, fov = 56) => {
+  const lookAtAltAz = (altDeg: number, azDeg: number, fov = 56, instant = false) => {
     const cam = cameraRef.current;
     const ctrl = controlsRef.current;
     if (!cam || !ctrl) return;
-    const target = altAzToVec3(Math.max(-25, altDeg), azDeg, 16);
     const aspect = cam.aspect || 1;
     const boost = aspect < 1 ? Math.min(14, (1 - aspect) * 20) : 0;
-    cam.fov = fov + boost;
-    cam.updateProjectionMatrix();
-    cam.position.set(0, 1.35, 0);
-    ctrl.target.copy(target);
-    ctrl.update();
+    ctrl.glideTo(Math.max(-6, altDeg), azDeg, fov + boost, instant);
   };
 
   useEffect(() => {
     if (mode === 'sun') {
-      lookAtAltAz(sky.altitudeDeg > -2 ? sky.altitudeDeg : 18, sky.azimuthDeg, 54);
+      lookAtAltAz(sky.altitudeDeg > -2 ? sky.altitudeDeg : 14, sky.azimuthDeg, 56);
     } else if (mode === 'moon') {
-      lookAtAltAz(lunar.altitudeDeg > -2 ? lunar.altitudeDeg : 22, lunar.azimuthDeg, 44);
+      lookAtAltAz(lunar.altitudeDeg > -2 ? lunar.altitudeDeg : 18, lunar.azimuthDeg, 46);
     } else {
       lookAtAltAz(
         Math.max(
-          14,
-          Math.min(60, (Math.max(0, sky.altitudeDeg) + Math.max(0, lunar.altitudeDeg)) * 0.5 + 10)
+          12,
+          Math.min(58, (Math.max(0, sky.altitudeDeg) + Math.max(0, lunar.altitudeDeg)) * 0.5 + 8)
         ),
         sky.altitudeDeg > -2 ? sky.azimuthDeg : lunar.azimuthDeg,
         62
@@ -308,11 +342,8 @@ export function SkyObservatoryView({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mode]);
 
-  const adjustFov = (delta: number) => {
-    const cam = cameraRef.current;
-    if (!cam) return;
-    cam.fov = Math.max(12, Math.min(82, cam.fov + delta));
-    cam.updateProjectionMatrix();
+  const zoomOptical = (factor: number) => {
+    controlsRef.current?.zoomByFactor(factor);
   };
 
   const toggleFullscreen = async () => {
@@ -329,13 +360,14 @@ export function SkyObservatoryView({
 
   const handleResetView = () => {
     if (mode === 'sun') {
-      lookAtAltAz(sky.altitudeDeg > -2 ? sky.altitudeDeg : 18, sky.azimuthDeg, 54);
+      lookAtAltAz(sky.altitudeDeg > -2 ? sky.altitudeDeg : 14, sky.azimuthDeg, 56);
     } else if (mode === 'moon') {
-      lookAtAltAz(lunar.altitudeDeg > -2 ? lunar.altitudeDeg : 22, lunar.azimuthDeg, 44);
+      lookAtAltAz(lunar.altitudeDeg > -2 ? lunar.altitudeDeg : 18, lunar.azimuthDeg, 46);
     } else {
-      lookAtAltAz(20, 180, 62);
+      lookAtAltAz(18, 180, 62);
     }
   };
+  resetHandlerRef.current = handleResetView;
 
   const localDateStr = formatLocalDateInput(obsDate, tz);
   const localTimeStr = formatLocalTimeInput(obsDate, tz);
@@ -487,6 +519,15 @@ export function SkyObservatoryView({
   // Reusable View Settings toggles body
   const renderViewSettings = () => (
     <div className="space-y-0.5 text-[11px]">
+      <label className="min-h-[28px] flex items-center justify-between gap-2 py-0.5 px-1 text-slate-200 hover:bg-slate-800/40 rounded cursor-pointer">
+        <span>Sky rings &amp; grid</span>
+        <input
+          type="checkbox"
+          checked={showSkyGuides}
+          onChange={() => setShowSkyGuides((v) => !v)}
+          className="w-3.5 h-3.5 accent-sky-400 cursor-pointer"
+        />
+      </label>
       {(mode === 'sun' || mode === 'combined') && (
         <>
           <label className="min-h-[28px] flex items-center justify-between gap-2 py-0.5 px-1 text-slate-200 hover:bg-slate-800/40 rounded cursor-pointer">
@@ -591,32 +632,34 @@ export function SkyObservatoryView({
             </div>
           </div>
 
-          {/* Subtle Compass Heading (bottom-left of canvas) */}
-          <div className="pointer-events-none absolute left-2 bottom-2 z-10 flex items-center gap-1 px-2 py-1 rounded-md bg-[#060a11]/88 border border-slate-800/80 font-mono-tabular text-[10px] text-slate-300">
+          {/* Subtle Compass Heading + Optical FOV (bottom-left of canvas) */}
+          <div className="pointer-events-none absolute left-2 bottom-2 z-10 flex items-center gap-1.5 px-2 py-1 rounded-md bg-[#060a11]/88 border border-slate-800/80 font-mono-tabular text-[10px] text-slate-300">
             <Compass className="w-3 h-3 text-sky-400 shrink-0" />
             <span>
               {Math.round(heading.az)}° {getCompassDirection(heading.az)}
             </span>
             <span className="text-slate-600" aria-hidden="true">·</span>
             <span>{heading.alt >= 0 ? '+' : ''}{Math.round(heading.alt)}°</span>
+            <span className="text-slate-600" aria-hidden="true">·</span>
+            <span className="text-slate-400">FOV {Math.round(heading.fov)}°</span>
           </div>
 
           {/* Compact Floating Camera Controls (bottom-right of canvas) */}
           <div className="absolute right-2 bottom-2 z-10 flex flex-col gap-1">
             <button
               type="button"
-              onClick={() => adjustFov(-8)}
+              onClick={() => zoomOptical(0.78)}
               aria-label="Zoom in"
-              title="Zoom in"
+              title="Zoom in (+)"
               className="w-8 h-8 rounded-md bg-[#060a11]/88 border border-slate-700/60 text-slate-200 hover:border-sky-400/60 flex items-center justify-center cursor-pointer transition-colors"
             >
               <Plus className="w-3.5 h-3.5" />
             </button>
             <button
               type="button"
-              onClick={() => adjustFov(8)}
+              onClick={() => zoomOptical(1.28)}
               aria-label="Zoom out"
-              title="Zoom out"
+              title="Zoom out (−)"
               className="w-8 h-8 rounded-md bg-[#060a11]/88 border border-slate-700/60 text-slate-200 hover:border-sky-400/60 flex items-center justify-center cursor-pointer transition-colors"
             >
               <Minus className="w-3.5 h-3.5" />
@@ -624,11 +667,25 @@ export function SkyObservatoryView({
             <button
               type="button"
               onClick={handleResetView}
-              aria-label="Reset sky view"
-              title="Center on target"
+              aria-label="Center on target"
+              title="Center on target (R)"
               className="w-8 h-8 rounded-md bg-[#060a11]/88 border border-slate-700/60 text-slate-200 hover:border-sky-400/60 flex items-center justify-center cursor-pointer transition-colors"
             >
               <Compass className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowSkyGuides((v) => !v)}
+              aria-label={showSkyGuides ? 'Hide sky rings and grid' : 'Show sky rings and grid'}
+              aria-pressed={showSkyGuides}
+              title={showSkyGuides ? 'Hide sky guides (G)' : 'Show sky guides (G)'}
+              className={`w-8 h-8 rounded-md border flex items-center justify-center cursor-pointer transition-colors ${
+                showSkyGuides
+                  ? 'bg-sky-500/20 border-sky-400/70 text-sky-200'
+                  : 'bg-[#060a11]/88 border-slate-700/60 text-slate-300 hover:border-sky-400/60'
+              }`}
+            >
+              <Grid className="w-3.5 h-3.5" />
             </button>
             <button
               type="button"
