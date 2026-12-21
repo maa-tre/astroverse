@@ -510,7 +510,7 @@ export function MemorialOverlay({
 
         const dElapsed = snap.dedicationElapsedSec;
         const dDur = Math.max(0.1, snap.dedicationDurationSec);
-        const settleU = easeOutCubic(Math.min(1, dElapsed / 3.4));
+        const settleU = easeOutCubic(Math.min(1, dElapsed / 2.8));
         const dedStyle = MEMORIAL_DEDICATION_STYLE;
 
         const nameScale = prefersReducedMotion ? 1 : 0.978 + 0.022 * settleU;
@@ -522,16 +522,16 @@ export function MemorialOverlay({
         dedNameRef.current.style.letterSpacing = `${nameTrack.toFixed(4)}em`;
         dedNameRef.current.style.transform = `scale(${nameScale.toFixed(4)})`;
 
-        const ruleIn = easeOutCubic(Math.min(1, Math.max(0, (dElapsed - 1.2) / 1.5)));
-        const ruleOut = dElapsed > dDur - 1.6 ? 1 - smooth01((dElapsed - (dDur - 1.6)) / 1.3) : 1;
+        const ruleIn = easeOutCubic(Math.min(1, Math.max(0, (dElapsed - 1.0) / 1.2)));
+        const ruleOut = dElapsed > dDur - 1.3 ? 1 - smooth01((dElapsed - (dDur - 1.3)) / 1.0) : 1;
         dedRuleRef.current.style.opacity = (ruleIn * ruleOut * 0.5).toFixed(4);
         dedRuleRef.current.style.transform = `scaleX(${(prefersReducedMotion ? 1 : ruleIn).toFixed(4)})`;
 
-        const subDy = prefersReducedMotion ? 0 : (1 - easeOutCubic(Math.min(1, Math.max(0, (dElapsed - 1.8) / 1.4)))) * 6;
+        const subDy = prefersReducedMotion ? 0 : (1 - easeOutCubic(Math.min(1, Math.max(0, (dElapsed - 1.5) / 1.1)))) * 6;
         dedSubRef.current.style.opacity = snap.dedicationSubOpacity.toFixed(4);
         dedSubRef.current.style.transform = `translate3d(0, ${subDy.toFixed(2)}px, 0)`;
 
-        const closeDy = prefersReducedMotion ? 0 : (1 - easeOutCubic(Math.min(1, Math.max(0, (dElapsed - 3.9) / 1.4)))) * 7;
+        const closeDy = prefersReducedMotion ? 0 : (1 - easeOutCubic(Math.min(1, Math.max(0, (dElapsed - 3.3) / 1.1)))) * 7;
         dedCloseRef.current.style.opacity = snap.dedicationCloseOpacity.toFixed(4);
         dedCloseRef.current.style.transform = `translate3d(0, ${closeDy.toFixed(2)}px, 0)`;
       }

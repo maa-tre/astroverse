@@ -198,22 +198,22 @@ export class MemorialSequenceController {
       }
     }
 
-    // Scene 12 — Final three-part dedication (24, 25, 26)
+    // Scene 12 — Final three-part dedication (8.0s closing hold)
     const dedStart = T.s11HopeEnd;
     const dedEnd = T.s12DedicationEnd;
     const dedDuration = Math.max(0.01, dedEnd - dedStart);
     const dedElapsed = Math.max(0, elapsedSec - dedStart);
-    const nameOp = evalFadeEnvelope(elapsedSec, dedStart + 0.6, dedEnd - 0.35, 1.35, 1.3);
-    const subOp = evalFadeEnvelope(elapsedSec, dedStart + 2.0, dedEnd - 0.35, 1.15, 1.3);
-    const closeOp = evalFadeEnvelope(elapsedSec, dedStart + 4.1, dedEnd - 0.35, 1.15, 1.3);
+    const nameOp = evalFadeEnvelope(elapsedSec, dedStart + 0.5, dedEnd - 0.3, 1.05, 1.1);
+    const subOp = evalFadeEnvelope(elapsedSec, dedStart + 1.6, dedEnd - 0.3, 1.0, 1.1);
+    const closeOp = evalFadeEnvelope(elapsedSec, dedStart + 3.4, dedEnd - 0.3, 1.0, 1.1);
 
     // Subtle astronomical condition indicator during Scene 7 solstice
     const solsticeOp = evalFadeEnvelope(
       elapsedSec,
-      T.s6ReturnDotEnd + 0.4,
-      T.s7SolsticeEnd - 0.3,
-      0.9,
-      0.95
+      T.s6ReturnDotEnd + 0.35,
+      T.s7SolsticeEnd - 0.25,
+      0.75,
+      0.8
     );
 
     this.outSnapshot.active = this.active;
@@ -280,7 +280,7 @@ export class MemorialSequenceController {
     const dAzPbdToEnd = shortestDAz(this.pbdAz, this.endAz);
 
     if (elapsedSec < T.s1HomeEnd) {
-      // ── SCENE 1: OUR HOME (0 → 6.5s) ───────────────────────────────
+      // ── SCENE 1: OUR HOME (0 → 5.0s) ───────────────────────────────
       nextStage = 'scene-1-home';
       stageProgress = elapsedSec / T.s1HomeEnd;
       const u = smoothstep01(stageProgress);
@@ -292,7 +292,7 @@ export class MemorialSequenceController {
       starOpacity = 0.84;
       bgDarkness = 0.35;
     } else if (elapsedSec < T.s2JourneyEnd) {
-      // ── SCENE 2: THE BEGINNING OF THE JOURNEY (6.5 → 12.5s) ────────
+      // ── SCENE 2: THE BEGINNING OF THE JOURNEY (5.0 → 10.2s) ────────
       nextStage = 'scene-2-journey';
       stageProgress = (elapsedSec - T.s1HomeEnd) / (T.s2JourneyEnd - T.s1HomeEnd);
       const u = smootherstep01(stageProgress);
@@ -303,7 +303,7 @@ export class MemorialSequenceController {
       starOpacity = 0.84 - 0.12 * u;
       bgDarkness = 0.35 + 0.12 * u;
     } else if (elapsedSec < T.s3DistanceEnd) {
-      // ── SCENE 3: THE GROWING DISTANCE (12.5 → 21.5s) ───────────────
+      // ── SCENE 3: THE GROWING DISTANCE (10.2 → 17.8s) ───────────────
       nextStage = 'scene-3-distance';
       stageProgress = (elapsedSec - T.s2JourneyEnd) / (T.s3DistanceEnd - T.s2JourneyEnd);
       const u = smoothstep01(stageProgress);
@@ -314,7 +314,7 @@ export class MemorialSequenceController {
       starOpacity = 0.72 - 0.2 * u;
       bgDarkness = 0.47 + 0.24 * u;
     } else if (elapsedSec < T.s4DistantPointEnd) {
-      // ── SCENE 4: OUR WORLD BECOMES A DISTANT POINT (21.5 → 30.5s) ──
+      // ── SCENE 4: OUR WORLD BECOMES A DISTANT POINT (17.8 → 25.4s) ──
       nextStage = 'scene-4-distant-point';
       stageProgress =
         (elapsedSec - T.s3DistanceEnd) / (T.s4DistantPointEnd - T.s3DistanceEnd);
@@ -327,7 +327,7 @@ export class MemorialSequenceController {
       starOpacity = 0.52 - 0.18 * uGap;
       bgDarkness = 0.71 + 0.2 * uGap;
     } else if (elapsedSec < T.s5VastnessEnd) {
-      // ── SCENE 5: INTO THE VASTNESS OF NOTHINGNESS (30.5 → 42.5s) ───
+      // ── SCENE 5: INTO THE VASTNESS OF NOTHINGNESS (25.4 → 36.2s) ───
       nextStage = 'scene-5-vastness';
       stageProgress = (elapsedSec - T.s4DistantPointEnd) / (T.s5VastnessEnd - T.s4DistantPointEnd);
       // Drift out over first ~32%, then hold pure vast stillness while lines 7–8 speak
@@ -339,7 +339,7 @@ export class MemorialSequenceController {
       starOpacity = 0.34 - 0.18 * uTravel;
       bgDarkness = 0.91 + 0.09 * uTravel;
     } else if (elapsedSec < T.s6ReturnDotEnd) {
-      // ── SCENE 6: THE RETURN OF OUR LITTLE WORLD (42.5 → 50.0s) ─────
+      // ── SCENE 6: THE RETURN OF OUR LITTLE WORLD (36.2 → 42.8s) ─────
       nextStage = 'scene-6-return-dot';
       stageProgress = (elapsedSec - T.s5VastnessEnd) / (T.s6ReturnDotEnd - T.s5VastnessEnd);
       const u = smootherstep01(stageProgress);
@@ -353,7 +353,7 @@ export class MemorialSequenceController {
       az = this.pbdAz + dAzPbdToEnd * (0.38 * u);
       ey = this.pbdElevYNorm + (this.endElevYNorm - this.pbdElevYNorm) * (0.38 * u);
     } else if (elapsedSec < T.s7SolsticeEnd) {
-      // ── SCENE 7: RETURN THROUGH THE WINTER SOLSTICE (50.0 → 61.5s) ─
+      // ── SCENE 7: RETURN THROUGH THE WINTER SOLSTICE (42.8 → 52.4s) ─
       nextStage = 'scene-7-solstice';
       stageProgress = (elapsedSec - T.s6ReturnDotEnd) / (T.s7SolsticeEnd - T.s6ReturnDotEnd);
       const uApproach = smootherstep01(Math.min(1, stageProgress / 0.52));
@@ -366,7 +366,7 @@ export class MemorialSequenceController {
       bgDarkness = 0.48 * (1 - uApproach);
       showSolsticeGuides = true;
     } else if (elapsedSec < T.s8LightEnd) {
-      // ── SCENE 8: THE RETURN OF LIGHT (61.5 → 68.5s) ────────────────
+      // ── SCENE 8: THE RETURN OF LIGHT (52.4 → 58.6s) ────────────────
       nextStage = 'scene-8-light';
       stageProgress = (elapsedSec - T.s7SolsticeEnd) / (T.s8LightEnd - T.s7SolsticeEnd);
       const u = smootherstep01(stageProgress);
@@ -379,7 +379,7 @@ export class MemorialSequenceController {
       bgDarkness = 0;
       showSolsticeGuides = false;
     } else if (elapsedSec < T.s9HomeAgainEnd) {
-      // ── SCENE 9: OUR RETURN TO EARTH (68.5 → 74.5s) ────────────────
+      // ── SCENE 9: OUR RETURN TO EARTH (58.6 → 63.2s) ────────────────
       nextStage = 'scene-9-home-again';
       stageProgress = (elapsedSec - T.s8LightEnd) / (T.s9HomeAgainEnd - T.s8LightEnd);
       const u = smootherstep01(stageProgress);
@@ -391,7 +391,7 @@ export class MemorialSequenceController {
       starOpacity = 0.92;
       bgDarkness = 0;
     } else if (elapsedSec < T.s10ReflectionEnd) {
-      // ── SCENE 10: REFLECTION (74.5 → 89.5s) ────────────────────────
+      // ── SCENE 10: REFLECTION (63.2 → 75.8s) ────────────────────────
       nextStage = 'scene-10-reflection';
       stageProgress = (elapsedSec - T.s9HomeAgainEnd) / (T.s10ReflectionEnd - T.s9HomeAgainEnd);
 
@@ -402,7 +402,7 @@ export class MemorialSequenceController {
       starOpacity = 0.92;
       bgDarkness = 0;
     } else if (elapsedSec < T.s11HopeEnd) {
-      // ── SCENE 11: THE HOPE OF MEETING AGAIN (89.5 → 99.5s) ─────────
+      // ── SCENE 11: THE HOPE OF MEETING AGAIN (75.8 → 86.2s) ─────────
       nextStage = 'scene-11-hope';
       stageProgress = (elapsedSec - T.s10ReflectionEnd) / (T.s11HopeEnd - T.s10ReflectionEnd);
       const u = smootherstep01(stageProgress);
@@ -414,7 +414,7 @@ export class MemorialSequenceController {
       starOpacity = 0.92 - 0.1 * u;
       bgDarkness = 0.18 * u;
     } else if (elapsedSec < T.s12DedicationEnd) {
-      // ── SCENE 12: FINAL DEDICATION (99.5 → 106.5s) ─────────────────
+      // ── SCENE 12: FINAL DEDICATION (86.2 → 94.2s) ──────────────────
       nextStage = 'scene-12-dedication';
       stageProgress = (elapsedSec - T.s11HopeEnd) / (T.s12DedicationEnd - T.s11HopeEnd);
       const u = smoothstep01(stageProgress);
