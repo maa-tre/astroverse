@@ -1,532 +1,417 @@
-import { useMemo, useState } from 'react';
-import {
-  ArrowDownRight,
-  ArrowUpRight,
-  Calendar,
-  Compass,
-  Eye,
-  Globe,
-  Minus,
-  Play,
-  RotateCcw,
-  Square,
-  Sun,
-} from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
+import { ChevronDown, Compass, Crosshair, Eye, Layers, MapPin, RotateCcw, Sun } from 'lucide-react';
 import type {
   AnnualEvent,
-  CameraPreset,
+  DaylightCameraMode,
+  DaylightTemporalMode,
   DaylightVizSettings,
   ExperimentOverrides,
-  HemisphereTrend,
   LayerToggles,
   ObserverLocation,
 } from '../app/types';
-import { DAY_MS } from '../app/constants';
-import { computeHemisphericDaylightStats } from '../astronomy/ObserverMath';
-import { computeSolarIllumination } from '../astronomy/SolarPosition';
-import { formatDurationHM } from '../astronomy/JulianDate';
+import { computeSurfaceIncidence } from '../astronomy/SurfaceIncidence';
 import { LatitudeDaylightGraphs } from './LatitudeDaylightGraphs';
 
 interface DaylightVizPanelProps {
   date: Date;
   observer: ObserverLocation;
+  savedLocation: ObserverLocation | null;
   events: AnnualEvent[];
   layers: LayerToggles;
   overrides: ExperimentOverrides;
   daylightViz: DaylightVizSettings;
   onUpdateDaylightViz: (updater: (prev: DaylightVizSettings) => DaylightVizSettings) => void;
+  onSelectCameraMode: (mode: DaylightCameraMode) => void;
+  onSelectTemporalMode: (mode: DaylightTemporalMode) => void;
+  onSelectCoordinates: (latDeg: number, lonDeg: number, label?: string) => void;
   onToggleLayer: (k: Exclude<keyof LayerToggles, 'cloudOpacity'>) => void;
   onUpdateOverrides: (next: ExperimentOverrides) => void;
-  onApplyPreset: (preset: CameraPreset) => void;
   onSetDate: (d: Date) => void;
-  onStepMs: (ms: number) => void;
-  onReturnToLive: () => void;
-  onToggleWatchMove: () => void;
 }
 
-function TrendBadge({
-  trend,
-  rateMinPerDay,
-}: {
-  trend: HemisphereTrend;
-  rateMinPerDay: number;
-}) {
-  if (trend === 'turning-point') {
-    return (
-      <span className="inline-flex items-center gap-0.5 text-[9.5px] font-mono-tabular text-amber-300">
-        <Minus className="w-2.5 h-2.5" />
-        <span>Turning pt</span>
-      </span>
-    );
-  }
-  const inc = trend === 'increasing';
-  return (
-    <span
-      className={`inline-flex items-center gap-0.5 text-[9.5px] font-mono-tabular ${
-        inc ? 'text-emerald-300' : 'text-sky-300'
-      }`}
-    >
-      {inc ? <ArrowUpRight className="w-2.5 h-2.5" /> : <ArrowDownRight className="w-2.5 h-2.5" />}
-      <span>
-        {inc ? 'Increasing' : 'Decreasing'} ({rateMinPerDay >= 0 ? '+' : ''}
-        {rateMinPerDay.toFixed(1)}m/d)
-      </span>
-    </span>
-  );
-}
+const CAMERA_MODES: Array<{ id: DaylightCameraMode; label: string; desc: string }> = [
+  { id: 'side-on', label: 'Side-On Sunlight', desc: '90° perpendicular to incoming sunlight' },
+  { id: 'sun-facing', label: 'Sun-Facing View', desc: 'Looking along sunlight at illuminated globe' },
+  { id: 'orbital-free', label: 'Orbital Observer', desc: 'Inertial frame · free 3D rotation' },
+];
 
-const CAMERA_SHORTCUTS: Array<{ id: CameraPreset; label: string }> = [
-  { id: 'earth-tilt-side', label: 'Tilt Side' },
-  { id: 'earth-day-side', label: 'Daylit' },
-  { id: 'earth-night-side', label: 'Night' },
-  { id: 'earth-north-pole', label: 'N. Pole' },
-  { id: 'earth-south-pole', label: 'S. Pole' },
-  { id: 'earth-focus', label: '3/4 View' },
+const BENCHMARK_LOCATIONS: Array<{ label: string; lat: number; lon: number }> = [
+  { label: 'Equator (0°)', lat: 0, lon: 0 },
+  { label: 'Cancer (23.4°N)', lat: 23.44, lon: 0 },
+  { label: 'Mid-Lat (45°N)', lat: 45, lon: 0 },
+  { label: 'Arctic (66.6°N)', lat: 66.56, lon: 0 },
+  { label: 'Capricorn (23.4°S)', lat: -23.44, lon: 0 },
 ];
 
 export function DaylightVizPanel({
   date,
   observer,
+  savedLocation,
   events,
   layers,
   overrides,
   daylightViz,
   onUpdateDaylightViz,
+  onSelectCameraMode,
+  onSelectTemporalMode,
+  onSelectCoordinates,
   onToggleLayer,
   onUpdateOverrides,
-  onApplyPreset,
   onSetDate,
-  onStepMs,
-  onReturnToLive,
-  onToggleWatchMove,
 }: DaylightVizPanelProps) {
-  const [tab, setTab] = useState<'controls' | 'graphs'>('controls');
-
-  const stats = useMemo(
-    () => computeHemisphericDaylightStats(date, overrides.axialTiltDeg),
-    [date, overrides.axialTiltDeg]
+  const inc = useMemo(
+    () => computeSurfaceIncidence(date, observer, overrides),
+    [date, observer, overrides]
   );
 
-  const solar = useMemo(
-    () => computeSolarIllumination(date, overrides),
-    [date, overrides]
-  );
+  const [latInput, setLatInput] = useState(() => observer.latDeg.toFixed(2));
+  const [lonInput, setLonInput] = useState(() => observer.lonDeg.toFixed(2));
 
-  const seasonalEvents = useMemo(
-    () => events.filter((e) => e.type === 'equinox' || e.type === 'solstice'),
-    [events]
-  );
+  useEffect(() => {
+    setLatInput(observer.latDeg.toFixed(2));
+    setLonInput(observer.lonDeg.toFixed(2));
+  }, [observer.latDeg, observer.lonDeg]);
 
-  const northDayPct = (stats.northAvgHours / 24) * 100;
-  const southDayPct = (stats.southAvgHours / 24) * 100;
+  const handleApplyCoords = (e: React.FormEvent) => {
+    e.preventDefault();
+    const lat = Number.parseFloat(latInput);
+    const lon = Number.parseFloat(lonInput);
+    if (!Number.isFinite(lat) || !Number.isFinite(lon)) return;
+    const clampedLat = Math.max(-90, Math.min(90, lat));
+    const normalizedLon = ((((lon + 180) % 360) + 360) % 360) - 180;
+    onSelectCoordinates(clampedLat, normalizedLon);
+  };
 
   return (
-    <div className="space-y-2.5">
-      {/* Sub-navigation Tabs: Overview & Controls | Latitude & Annual Graphs */}
-      <div className="grid grid-cols-2 gap-1 p-0.5 rounded-md bg-[#060a11] border border-slate-800/80">
-        <button
-          type="button"
-          onClick={() => setTab('controls')}
-          className={`h-6 rounded text-[10.5px] font-medium cursor-pointer transition-colors ${
-            tab === 'controls'
-              ? 'bg-sky-500/20 text-sky-200'
-              : 'text-slate-400 hover:text-slate-200'
-          }`}
-        >
-          Hemispheres &amp; View
-        </button>
-        <button
-          type="button"
-          onClick={() => setTab('graphs')}
-          className={`h-6 rounded text-[10.5px] font-medium cursor-pointer transition-colors ${
-            tab === 'graphs'
-              ? 'bg-sky-500/20 text-sky-200'
-              : 'text-slate-400 hover:text-slate-200'
-          }`}
-        >
-          Latitude &amp; Year Graphs
-        </button>
-      </div>
+    <div className="space-y-3 text-[11px]">
+      {/* Temporal Mode Selector */}
+      <section className="space-y-1">
+        <div className="flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+          <Sun className="w-3 h-3 text-amber-300" />
+          <span>Temporal Observation Mode</span>
+        </div>
+        <div className="grid grid-cols-2 gap-1">
+          <button
+            type="button"
+            onClick={() => onSelectTemporalMode('daily')}
+            className={`px-2 py-1.5 rounded-md border text-left cursor-pointer transition-colors ${
+              daylightViz.temporalMode === 'daily'
+                ? 'bg-sky-500/15 border-sky-400/50 text-sky-100'
+                : 'bg-[#080f1b] border-slate-800/80 text-slate-300 hover:border-slate-600'
+            }`}
+          >
+            <div className="text-[10.5px] font-medium">Daily Rotation</div>
+            <div className="text-[9px] text-slate-400 mt-0.5">24h spin vs. Sun</div>
+          </button>
+          <button
+            type="button"
+            onClick={() => onSelectTemporalMode('annual-seasonal')}
+            className={`px-2 py-1.5 rounded-md border text-left cursor-pointer transition-colors ${
+              daylightViz.temporalMode === 'annual-seasonal'
+                ? 'bg-amber-500/15 border-amber-400/50 text-amber-100'
+                : 'bg-[#080f1b] border-slate-800/80 text-slate-300 hover:border-slate-600'
+            }`}
+          >
+            <div className="text-[10.5px] font-medium">Annual Seasonal</div>
+            <div className="text-[9px] text-slate-400 mt-0.5">Locked to Solar Noon</div>
+          </button>
+        </div>
+      </section>
 
-      {tab === 'graphs' ? (
-        <LatitudeDaylightGraphs
-          date={date}
-          year={date.getUTCFullYear()}
-          observer={observer}
-          events={events}
-          effectiveObliquityDeg={stats.effectiveObliquityDeg}
-          tiltOverrideDeg={overrides.axialTiltDeg}
-          highlightedLatDeg={daylightViz.highlightedLatDeg}
-          onSelectLatitude={(lat) =>
-            onUpdateDaylightViz((prev) => ({ ...prev, highlightedLatDeg: lat }))
-          }
-          onJumpToDate={(d) => onSetDate(d)}
-        />
-      ) : (
-        <div className="space-y-2.5">
-          {/* Primary Action: Watch Daylight Move Across Earth + Show Daylight Distribution */}
-          <div className="grid grid-cols-2 gap-1.5">
-            <button
-              type="button"
-              onClick={onToggleWatchMove}
-              className={`h-7 px-2 rounded-md border text-[10.5px] font-medium flex items-center justify-center gap-1 cursor-pointer transition-colors ${
-                daylightViz.watchMoveActive
-                  ? 'bg-amber-500/20 border-amber-400/55 text-amber-200'
-                  : 'bg-[#0b1322] border-slate-700/75 text-slate-200 hover:border-amber-400/50'
-              }`}
-            >
-              {daylightViz.watchMoveActive ? (
-                <>
-                  <Square className="w-2.5 h-2.5 fill-current" />
-                  <span className="truncate">Stop Sweep</span>
-                </>
-              ) : (
-                <>
-                  <Play className="w-3 h-3 fill-current text-amber-300" />
-                  <span className="truncate">Watch Move</span>
-                </>
-              )}
-            </button>
-
+      {/* Selectable Surface Point (Manual Lat/Lon + Saved Observer + Benchmarks) */}
+      <section className="p-2 rounded-lg bg-[#080f1b] border border-slate-800/80 space-y-1.5">
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wider text-sky-300">
+            <MapPin className="w-3 h-3" />
+            <span>Surface Location</span>
+          </div>
+          {savedLocation && (
             <button
               type="button"
               onClick={() =>
-                onUpdateDaylightViz((prev) => ({
-                  ...prev,
-                  daylightOverlay: !prev.daylightOverlay,
-                }))
+                onSelectCoordinates(
+                  savedLocation.latDeg,
+                  savedLocation.lonDeg,
+                  savedLocation.name
+                )
               }
-              className={`h-7 px-2 rounded-md border text-[10.5px] font-medium flex items-center justify-center gap-1 cursor-pointer transition-colors ${
-                daylightViz.daylightOverlay
-                  ? 'bg-sky-500/20 border-sky-400/55 text-sky-200'
-                  : 'bg-[#0b1322] border-slate-700/75 text-slate-200 hover:border-sky-400/50'
-              }`}
+              className="text-[9.5px] text-sky-300 hover:underline cursor-pointer"
             >
-              <Globe className="w-3 h-3 shrink-0" />
-              <span className="truncate">Distribution Map</span>
+              Use {savedLocation.name}
             </button>
-          </div>
+          )}
+        </div>
+        <div className="text-[9.5px] text-slate-400">
+          Click anywhere on Earth, or enter geodetic coordinates:
+        </div>
+        <form onSubmit={handleApplyCoords} className="grid grid-cols-[1fr_1fr_auto] gap-1 items-end">
+          <label className="space-y-0.5">
+            <span className="text-[9px] text-slate-400">Lat (°)</span>
+            <input
+              type="number"
+              step="0.01"
+              min={-90}
+              max={90}
+              value={latInput}
+              onChange={(e) => setLatInput(e.target.value)}
+              className="w-full h-6 px-1.5 rounded bg-[#0d1421] border border-slate-700/75 text-[10.5px] font-mono-tabular text-slate-100"
+            />
+          </label>
+          <label className="space-y-0.5">
+            <span className="text-[9px] text-slate-400">Lon (°)</span>
+            <input
+              type="number"
+              step="0.01"
+              min={-180}
+              max={180}
+              value={lonInput}
+              onChange={(e) => setLonInput(e.target.value)}
+              className="w-full h-6 px-1.5 rounded bg-[#0d1421] border border-slate-700/75 text-[10.5px] font-mono-tabular text-slate-100"
+            />
+          </label>
+          <button
+            type="submit"
+            className="h-6 px-2 rounded bg-sky-500/20 border border-sky-400/50 text-sky-200 text-[10px] font-medium hover:bg-sky-500/30 cursor-pointer"
+          >
+            Set
+          </button>
+        </form>
+        <div className="flex flex-wrap gap-1 pt-0.5">
+          {BENCHMARK_LOCATIONS.map((b) => (
+            <button
+              key={b.label}
+              type="button"
+              onClick={() => onSelectCoordinates(b.lat, b.lon, b.label)}
+              className="px-1.5 py-0.5 rounded bg-[#0d1421] border border-slate-700/70 hover:border-sky-400/50 text-[9.5px] text-slate-300 cursor-pointer"
+            >
+              {b.label}
+            </button>
+          ))}
+        </div>
+      </section>
 
-          {/* Hemispheric Daylight Comparison */}
-          <section className="p-2 rounded-lg bg-[#080f1b] border border-slate-800/80 space-y-2">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-                Hemispheric Daylight Comparison
-              </span>
-              <span className="text-[9.5px] font-mono-tabular text-amber-300">
-                δ {stats.solarDeclinationDeg >= 0 ? '+' : ''}
-                {stats.solarDeclinationDeg.toFixed(2)}°
-              </span>
-            </div>
+      {/* WGS84 Ellipsoid & Surface Normal Geometry */}
+      <section className="p-2 rounded-lg bg-[#080f1b] border border-slate-800/80 space-y-1">
+        <div className="flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wider text-amber-300 mb-0.5">
+          <Crosshair className="w-3 h-3" />
+          <span>WGS84 Geodetic Normal</span>
+        </div>
+        <div className="flex justify-between py-0.5 border-b border-slate-800/60">
+          <span className="text-slate-400">Geodetic Latitude</span>
+          <span className="font-mono-tabular text-slate-100">
+            {inc.wgs84.geodeticLatDeg.toFixed(4)}°
+          </span>
+        </div>
+        <div className="flex justify-between py-0.5 border-b border-slate-800/60">
+          <span className="text-slate-400">Geocentric Latitude</span>
+          <span className="font-mono-tabular text-slate-200">
+            {inc.wgs84.geocentricLatDeg.toFixed(4)}°
+          </span>
+        </div>
+        <div className="flex justify-between py-0.5 border-b border-slate-800/60">
+          <span className="text-slate-400">Normal Deflection (φ − φc)</span>
+          <span className="font-mono-tabular text-sky-200">
+            {inc.wgs84.normalDeflectionDeg.toFixed(4)}°
+          </span>
+        </div>
+        <div className="flex justify-between py-0.5 border-b border-slate-800/60">
+          <span className="text-slate-400">Normal n (ECEF)</span>
+          <span className="font-mono-tabular text-[10px] text-slate-200">
+            ({inc.wgs84.normalLocal.x.toFixed(3)}, {(-inc.wgs84.normalLocal.z).toFixed(3)},{' '}
+            {inc.wgs84.normalLocal.y.toFixed(3)})
+          </span>
+        </div>
+        <div className="flex justify-between py-0.5 border-b border-slate-800/60">
+          <span className="text-slate-400">Normal n (World)</span>
+          <span className="font-mono-tabular text-[10px] text-slate-200">
+            ({inc.normalWorld.x.toFixed(3)}, {inc.normalWorld.y.toFixed(3)},{' '}
+            {inc.normalWorld.z.toFixed(3)})
+          </span>
+        </div>
+        <div className="flex justify-between py-0.5">
+          <span className="text-slate-400">Sun Azimuth / Local Solar Time</span>
+          <span className="font-mono-tabular text-slate-200">
+            {inc.solarAzimuthDeg.toFixed(1)}° ·{' '}
+            {String(Math.floor(inc.localSolarTimeHours)).padStart(2, '0')}:
+            {String(Math.floor((inc.localSolarTimeHours % 1) * 60)).padStart(2, '0')}
+          </span>
+        </div>
+      </section>
 
-            {/* Area-Weighted Average Daily Daylight */}
-            <div className="grid grid-cols-2 gap-1.5">
-              <div className="p-1.5 rounded bg-[#050911] border border-slate-800/80 space-y-1">
-                <div className="flex items-baseline justify-between gap-1">
-                  <span className="text-[9.5px] font-medium text-sky-300">Northern</span>
-                  <span className="font-mono-tabular text-[12px] font-semibold text-slate-100">
-                    {formatDurationHM(stats.northAvgHours)}
-                  </span>
-                </div>
-                <div className="h-1.5 w-full rounded-full overflow-hidden bg-slate-800 flex">
-                  <div
-                    className="h-full bg-gradient-to-r from-amber-400 to-sky-400 transition-all duration-150"
-                    style={{ width: `${northDayPct}%` }}
-                  />
-                </div>
-                <TrendBadge trend={stats.northTrend} rateMinPerDay={stats.northRateMinPerDay} />
-              </div>
+      {/* Camera Mode Selection */}
+      <section className="space-y-1">
+        <div className="flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+          <Compass className="w-3 h-3 text-sky-400" />
+          <span>Spacecraft Viewing Angle</span>
+        </div>
+        <div className="space-y-1">
+          {CAMERA_MODES.map((m) => {
+            const active = !daylightViz.comparisonMode && daylightViz.cameraMode === m.id;
+            return (
+              <button
+                key={m.id}
+                type="button"
+                onClick={() => onSelectCameraMode(m.id)}
+                className={`w-full text-left px-2 py-1.5 rounded-md border cursor-pointer transition-colors ${
+                  active
+                    ? 'bg-sky-500/15 border-sky-400/50 text-sky-100'
+                    : 'bg-[#080f1b] border-slate-800/80 text-slate-300 hover:border-slate-600'
+                }`}
+              >
+                <div className="text-[10.5px] font-medium leading-tight">{m.label}</div>
+                <div className="text-[9.5px] text-slate-400 leading-tight mt-0.5">{m.desc}</div>
+              </button>
+            );
+          })}
+        </div>
+      </section>
 
-              <div className="p-1.5 rounded bg-[#050911] border border-slate-800/80 space-y-1">
-                <div className="flex items-baseline justify-between gap-1">
-                  <span className="text-[9.5px] font-medium text-amber-300">Southern</span>
-                  <span className="font-mono-tabular text-[12px] font-semibold text-slate-100">
-                    {formatDurationHM(stats.southAvgHours)}
-                  </span>
-                </div>
-                <div className="h-1.5 w-full rounded-full overflow-hidden bg-slate-800 flex">
-                  <div
-                    className="h-full bg-gradient-to-r from-amber-400 to-sky-400 transition-all duration-150"
-                    style={{ width: `${southDayPct}%` }}
-                  />
-                </div>
-                <TrendBadge trend={stats.southTrend} rateMinPerDay={stats.southRateMinPerDay} />
-              </div>
-            </div>
+      {/* Physical Geometry & Surface Layers */}
+      <section className="pt-1 border-t border-slate-800/80 space-y-1.5">
+        <div className="flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+          <Eye className="w-3 h-3 text-sky-400" />
+          <span>3D Geometry &amp; Overlays</span>
+        </div>
+        <div className="grid grid-cols-2 gap-x-2 gap-y-0.5 text-[10.5px]">
+          {[
+            {
+              label: 'Incidence Map',
+              checked: daylightViz.incidenceMap,
+              toggle: () =>
+                onUpdateDaylightViz((p) => ({ ...p, incidenceMap: !p.incidenceMap })),
+            },
+            {
+              label: 'Parallel Sun Rays',
+              checked: daylightViz.parallelRays,
+              toggle: () =>
+                onUpdateDaylightViz((p) => ({ ...p, parallelRays: !p.parallelRays })),
+            },
+            {
+              label: 'Axial Tilt & Poles',
+              checked: layers.axialTiltGizmo,
+              toggle: () => onToggleLayer('axialTiltGizmo'),
+            },
+            {
+              label: 'Terminator Line',
+              checked: layers.terminatorHighlight,
+              toggle: () => onToggleLayer('terminatorHighlight'),
+            },
+            {
+              label: 'Twilight Bands',
+              checked: daylightViz.twilightBands,
+              toggle: () =>
+                onUpdateDaylightViz((p) => ({ ...p, twilightBands: !p.twilightBands })),
+            },
+            {
+              label: 'Subsolar Marker',
+              checked: layers.subsolarMarker,
+              toggle: () => onToggleLayer('subsolarMarker'),
+            },
+            {
+              label: 'Tropics & Circles',
+              checked: layers.tropics && layers.polarCircles,
+              toggle: () => {
+                const next = !(layers.tropics && layers.polarCircles);
+                if (layers.equator !== next) onToggleLayer('equator');
+                if (layers.tropics !== next) onToggleLayer('tropics');
+                if (layers.polarCircles !== next) onToggleLayer('polarCircles');
+              },
+            },
+            {
+              label: 'Clouds & Lights',
+              checked: layers.clouds,
+              toggle: () => onToggleLayer('clouds'),
+            },
+          ].map((item) => (
+            <label
+              key={item.label}
+              className="min-h-[24px] flex items-center justify-between gap-1 px-1 rounded hover:bg-slate-800/40 text-slate-300 cursor-pointer"
+            >
+              <span className="truncate">{item.label}</span>
+              <input
+                type="checkbox"
+                checked={item.checked}
+                onChange={item.toggle}
+                className="w-3 h-3 accent-sky-400 cursor-pointer shrink-0"
+              />
+            </label>
+          ))}
+        </div>
+      </section>
 
-            {/* Clearly separated Instantaneous Sunlit Surface % + Polar Day/Night Status */}
-            <div className="pt-1.5 border-t border-slate-800/70 space-y-1 text-[9.5px] font-mono-tabular">
-              <div className="flex items-center justify-between gap-2 text-slate-300">
-                <span className="text-slate-400">Instant Sunlit Surface (0°)</span>
-                <span>
-                  N <strong className="text-sky-200">{stats.northSunlitPctGeom.toFixed(1)}%</strong>
-                  <span className="text-slate-600 mx-1">·</span>
-                  S <strong className="text-amber-200">{stats.southSunlitPctGeom.toFixed(1)}%</strong>
-                </span>
-              </div>
-              <div className="flex items-center justify-between gap-2 text-slate-300">
-                <span className="text-slate-400">Polar Cap Boundary</span>
-                <span>
-                  ±{stats.polarCircleLatDeg.toFixed(1)}°
-                  <span className="text-slate-600 mx-1">·</span>
-                  <span className="text-slate-200">
-                    N:{' '}
-                    {stats.northPolarStatus === 'polar-day'
-                      ? '24h Day'
-                      : stats.northPolarStatus === 'polar-night'
-                        ? '0h Night'
-                        : 'Eq'}{' '}
-                    / S:{' '}
-                    {stats.southPolarStatus === 'polar-day'
-                      ? '24h Day'
-                      : stats.southPolarStatus === 'polar-night'
-                        ? '0h Night'
-                        : 'Eq'}
-                  </span>
-                </span>
-              </div>
-            </div>
-          </section>
-
-          {/* Seasonal Event Presets & Stepping */}
-          <section className="p-2 rounded-lg bg-[#080f1b] border border-slate-800/80 space-y-1.5">
-            <div className="flex items-center justify-between">
-              <span className="flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-                <Calendar className="w-3 h-3 text-sky-400" />
-                <span>Seasonal Events ({date.getUTCFullYear()})</span>
-              </span>
+      {/* Hypothetical Obliquity Explorer */}
+      <section className="pt-1.5 border-t border-slate-800/80 space-y-1">
+        <div className="flex items-center justify-between text-[10px]">
+          <span className="flex items-center gap-1 text-slate-400">
+            <Layers className="w-3 h-3 text-amber-300" />
+            <span>Axial Tilt Experiment</span>
+          </span>
+          <div className="flex items-center gap-1.5 font-mono-tabular">
+            <span className="text-amber-300">{inc.axialTiltDeg.toFixed(2)}°</span>
+            {overrides.axialTiltDeg !== null && (
               <button
                 type="button"
-                onClick={onReturnToLive}
-                className="text-[9.5px] text-sky-300 hover:text-sky-200 flex items-center gap-0.5 cursor-pointer"
+                onClick={() =>
+                  onUpdateOverrides({
+                    ...overrides,
+                    active:
+                      overrides.rotationRateMultiplier !== 1 ||
+                      overrides.forceCircularOrbit ||
+                      overrides.exaggeratePrecession,
+                    label: null,
+                    axialTiltDeg: null,
+                  })
+                }
+                className="text-[9px] text-sky-300 hover:underline flex items-center gap-0.5 cursor-pointer"
               >
                 <RotateCcw className="w-2.5 h-2.5" />
-                <span>Live</span>
+                <span>23.4°</span>
               </button>
-            </div>
-
-            <div className="grid grid-cols-2 gap-1">
-              {seasonalEvents.map((ev) => {
-                const isSol = ev.type === 'solstice';
-                const active = Math.abs(ev.date.getTime() - date.getTime()) < 18 * 3600_000;
-                return (
-                  <button
-                    key={ev.id}
-                    type="button"
-                    onClick={() => onSetDate(ev.date)}
-                    className={`h-6 px-2 rounded border text-left text-[10px] font-medium truncate cursor-pointer transition-colors ${
-                      active
-                        ? 'bg-amber-500/20 border-amber-400/50 text-amber-200'
-                        : isSol
-                          ? 'bg-[#0c1424] border-slate-800 text-amber-200/90 hover:border-amber-400/40'
-                          : 'bg-[#0c1424] border-slate-800 text-sky-200/90 hover:border-sky-400/40'
-                    }`}
-                  >
-                    {ev.label}
-                  </button>
-                );
-              })}
-            </div>
-
-            <div className="grid grid-cols-4 gap-1 pt-0.5">
-              {[
-                { label: '−1 mo', ms: -30 * DAY_MS },
-                { label: '−1 d', ms: -DAY_MS },
-                { label: '+1 d', ms: DAY_MS },
-                { label: '+1 mo', ms: 30 * DAY_MS },
-              ].map((s) => (
-                <button
-                  key={s.label}
-                  type="button"
-                  onClick={() => onStepMs(s.ms)}
-                  className="h-6 rounded bg-[#0c1424] border border-slate-800 hover:border-slate-600 text-[10px] font-mono-tabular text-slate-300 cursor-pointer transition-colors"
-                >
-                  {s.label}
-                </button>
-              ))}
-            </div>
-          </section>
-
-          {/* Subsolar Point Live Telemetry */}
-          <section className="px-2 py-1.5 rounded-lg bg-[#080f1b] border border-slate-800/80 space-y-1 text-[10px]">
-            <div className="flex items-center justify-between">
-              <span className="flex items-center gap-1 font-medium text-amber-200">
-                <Sun className="w-3 h-3 text-amber-300" />
-                <span>Subsolar Point</span>
-              </span>
-              <span className="font-mono-tabular text-slate-100">
-                {Math.abs(solar.subsolarLatDeg).toFixed(2)}°
-                {solar.subsolarLatDeg >= 0 ? 'N' : 'S'},{' '}
-                {Math.abs(solar.subsolarLonDeg).toFixed(2)}°
-                {solar.subsolarLonDeg >= 0 ? 'E' : 'W'}
-              </span>
-            </div>
-            <div className="flex items-center justify-between text-[9.5px] font-mono-tabular text-slate-400">
-              <span>{solar.activeSeasonNorthern}</span>
-              <span>{date.toISOString().slice(11, 19)} UTC</span>
-            </div>
-          </section>
-
-          {/* Camera Focus Presets */}
-          <section className="space-y-1">
-            <div className="flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-              <Compass className="w-3 h-3 text-sky-400" />
-              <span>Globe Camera Presets</span>
-            </div>
-            <div className="grid grid-cols-3 gap-1">
-              {CAMERA_SHORTCUTS.map((p) => (
-                <button
-                  key={p.id}
-                  type="button"
-                  onClick={() => onApplyPreset(p.id)}
-                  className="h-6 px-1.5 rounded bg-[#0c1320] border border-slate-800 hover:border-sky-400/50 text-[10px] text-slate-200 truncate cursor-pointer transition-colors"
-                >
-                  {p.label}
-                </button>
-              ))}
-            </div>
-          </section>
-
-          {/* Illumination & Reference Overlay Toggles */}
-          <section className="pt-1.5 border-t border-slate-800/80 space-y-1">
-            <div className="flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-              <Eye className="w-3 h-3 text-sky-400" />
-              <span>Illumination &amp; Reference Layers</span>
-            </div>
-            <div className="grid grid-cols-2 gap-x-2 gap-y-0.5 text-[10.5px]">
-              {[
-                {
-                  label: 'Terminator Line',
-                  checked: layers.terminatorHighlight,
-                  toggle: () => onToggleLayer('terminatorHighlight'),
-                },
-                {
-                  label: 'Twilight Bands',
-                  checked: daylightViz.twilightBands,
-                  toggle: () =>
-                    onUpdateDaylightViz((p) => ({ ...p, twilightBands: !p.twilightBands })),
-                },
-                {
-                  label: 'Polar Regions',
-                  checked: daylightViz.polarShading,
-                  toggle: () =>
-                    onUpdateDaylightViz((p) => ({ ...p, polarShading: !p.polarShading })),
-                },
-                {
-                  label: 'Subsolar Marker',
-                  checked: layers.subsolarMarker,
-                  toggle: () => onToggleLayer('subsolarMarker'),
-                },
-                {
-                  label: 'Subsolar Parallel',
-                  checked: daylightViz.subsolarLatLine,
-                  toggle: () =>
-                    onUpdateDaylightViz((p) => ({ ...p, subsolarLatLine: !p.subsolarLatLine })),
-                },
-                {
-                  label: 'Axial Tilt & Poles',
-                  checked: layers.axialTiltGizmo,
-                  toggle: () => onToggleLayer('axialTiltGizmo'),
-                },
-                {
-                  label: 'Ecliptic Plane',
-                  checked: layers.eclipticPlane,
-                  toggle: () => onToggleLayer('eclipticPlane'),
-                },
-                {
-                  label: 'Sunlight Rays',
-                  checked: layers.sunRay,
-                  toggle: () => onToggleLayer('sunRay'),
-                },
-                {
-                  label: 'Equator & Tropics',
-                  checked: layers.equator && layers.tropics,
-                  toggle: () => {
-                    const next = !(layers.equator && layers.tropics);
-                    if (layers.equator !== next) onToggleLayer('equator');
-                    if (layers.tropics !== next) onToggleLayer('tropics');
-                  },
-                },
-                {
-                  label: 'Polar Circles',
-                  checked: layers.polarCircles,
-                  toggle: () => onToggleLayer('polarCircles'),
-                },
-                {
-                  label: 'Clouds',
-                  checked: layers.clouds,
-                  toggle: () => onToggleLayer('clouds'),
-                },
-                {
-                  label: 'City Lights',
-                  checked: layers.cityLights,
-                  toggle: () => onToggleLayer('cityLights'),
-                },
-              ].map((item) => (
-                <label
-                  key={item.label}
-                  className="min-h-[24px] flex items-center justify-between gap-1.5 px-1 rounded hover:bg-slate-800/40 text-slate-300 cursor-pointer"
-                >
-                  <span className="truncate">{item.label}</span>
-                  <input
-                    type="checkbox"
-                    checked={item.checked}
-                    onChange={item.toggle}
-                    className="w-3 h-3 accent-sky-400 cursor-pointer shrink-0"
-                  />
-                </label>
-              ))}
-            </div>
-          </section>
-
-          {/* Compact Axial Tilt Explorer */}
-          <section className="pt-1.5 border-t border-slate-800/80 space-y-1">
-            <div className="flex items-center justify-between text-[10px]">
-              <span className="text-slate-400">Axial Tilt (Obliquity)</span>
-              <div className="flex items-center gap-1.5 font-mono-tabular">
-                <span className="text-amber-300">{stats.effectiveObliquityDeg.toFixed(2)}°</span>
-                {overrides.axialTiltDeg !== null && (
-                  <button
-                    type="button"
-                    onClick={() =>
-                      onUpdateOverrides({
-                        ...overrides,
-                        active:
-                          overrides.rotationRateMultiplier !== 1 ||
-                          overrides.forceCircularOrbit ||
-                          overrides.exaggeratePrecession,
-                        label: null,
-                        axialTiltDeg: null,
-                      })
-                    }
-                    className="text-[9px] text-sky-300 hover:underline cursor-pointer"
-                  >
-                    Reset 23.4°
-                  </button>
-                )}
-              </div>
-            </div>
-            <input
-              type="range"
-              min={0}
-              max={65}
-              step={0.5}
-              value={stats.effectiveObliquityDeg}
-              aria-label="Axial tilt angle degrees"
-              onChange={(e) => {
-                const v = Number(e.target.value);
-                onUpdateOverrides({
-                  ...overrides,
-                  active: true,
-                  label: `Custom Tilt ${v.toFixed(1)}°`,
-                  axialTiltDeg: v,
-                });
-              }}
-              className="obs-slider obs-slider-amber"
-            />
-          </section>
+            )}
+          </div>
         </div>
-      )}
+        <input
+          type="range"
+          min={0}
+          max={65}
+          step={0.5}
+          value={inc.axialTiltDeg}
+          aria-label="Axial tilt angle degrees"
+          onChange={(e) => {
+            const v = Number(e.target.value);
+            onUpdateOverrides({
+              ...overrides,
+              active: true,
+              label: `Custom Tilt ${v.toFixed(1)}°`,
+              axialTiltDeg: v,
+            });
+          }}
+          className="obs-slider obs-slider-amber"
+        />
+      </section>
+
+      {/* Optional Progressive-Disclosure Latitude & Annual Charts */}
+      <details className="obs-details pt-1.5 border-t border-slate-800/80">
+        <summary className="py-1 flex items-center justify-between text-[10.5px] font-medium text-slate-300 hover:text-slate-100 cursor-pointer">
+          <span>Latitude &amp; Annual Daylight Curves</span>
+          <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
+        </summary>
+        <div className="pt-2">
+          <LatitudeDaylightGraphs
+            date={date}
+            year={date.getUTCFullYear()}
+            observer={observer}
+            events={events}
+            effectiveObliquityDeg={inc.axialTiltDeg}
+            tiltOverrideDeg={overrides.axialTiltDeg}
+            highlightedLatDeg={daylightViz.highlightedLatDeg}
+            onSelectLatitude={(lat) =>
+              onUpdateDaylightViz((prev) => ({ ...prev, highlightedLatDeg: lat }))
+            }
+            onJumpToDate={onSetDate}
+          />
+        </div>
+      </details>
     </div>
   );
 }

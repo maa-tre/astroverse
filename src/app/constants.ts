@@ -311,23 +311,23 @@ export const DEFAULT_LAYERS: LayerToggles = {
 };
 
 export const PRESET_LOCATIONS: ObserverLocation[] = [
-  { name: 'London', country: 'UK', latDeg: 51.5074, lonDeg: -0.1278, elevationM: 11, timeZoneOffsetHours: 0 },
-  { name: 'New York', country: 'USA', latDeg: 40.7128, lonDeg: -74.006, elevationM: 10, timeZoneOffsetHours: -5 },
-  { name: 'San Francisco', country: 'USA', latDeg: 37.7749, lonDeg: -122.4194, elevationM: 16, timeZoneOffsetHours: -8 },
-  { name: 'Tokyo', country: 'Japan', latDeg: 35.6762, lonDeg: 139.6503, elevationM: 40, timeZoneOffsetHours: 9 },
-  { name: 'Sydney', country: 'Australia', latDeg: -33.8688, lonDeg: 151.2093, elevationM: 20, timeZoneOffsetHours: 11 },
-  { name: 'Singapore', country: 'Singapore', latDeg: 1.3521, lonDeg: 103.8198, elevationM: 15, timeZoneOffsetHours: 8 },
-  { name: 'Mumbai', country: 'India', latDeg: 19.076, lonDeg: 72.8777, elevationM: 14, timeZoneOffsetHours: 5.5 },
-  { name: 'Cairo', country: 'Egypt', latDeg: 30.0444, lonDeg: 31.2357, elevationM: 23, timeZoneOffsetHours: 2 },
-  { name: 'Rio de Janeiro', country: 'Brazil', latDeg: -22.9068, lonDeg: -43.1729, elevationM: 11, timeZoneOffsetHours: -3 },
-  { name: 'Reykjavik', country: 'Iceland', latDeg: 64.1466, lonDeg: -21.9426, elevationM: 14, timeZoneOffsetHours: 0 },
-  { name: 'Tromsø (Arctic Circle+)', country: 'Norway', latDeg: 69.6492, lonDeg: 18.9553, elevationM: 6, timeZoneOffsetHours: 1 },
-  { name: 'McMurdo Station', country: 'Antarctica', latDeg: -77.846, lonDeg: 166.668, elevationM: 10, timeZoneOffsetHours: 13 },
-  { name: 'North Pole', country: 'Arctic', latDeg: 89.9, lonDeg: 0, elevationM: 0, timeZoneOffsetHours: 0 },
-  { name: 'South Pole', country: 'Antarctica', latDeg: -89.9, lonDeg: 0, elevationM: 2835, timeZoneOffsetHours: 0 },
-  { name: 'Tropic of Capricorn (Atacama)', country: 'Chile', latDeg: -23.44, lonDeg: -69.0, elevationM: 2400, timeZoneOffsetHours: -3 },
-  { name: 'Tropic of Cancer (Aswan)', country: 'Egypt', latDeg: 23.44, lonDeg: 32.89, elevationM: 100, timeZoneOffsetHours: 2 },
-  { name: 'Equator (Quito)', country: 'Ecuador', latDeg: 0.0, lonDeg: -78.4678, elevationM: 2850, timeZoneOffsetHours: -5 },
+  { name: 'London', country: 'UK', latDeg: 51.5074, lonDeg: -0.1278, elevationM: 11, timeZoneOffsetHours: 0, ianaTimeZone: 'Europe/London' },
+  { name: 'New York', country: 'USA', latDeg: 40.7128, lonDeg: -74.006, elevationM: 10, timeZoneOffsetHours: -5, ianaTimeZone: 'America/New_York' },
+  { name: 'San Francisco', country: 'USA', latDeg: 37.7749, lonDeg: -122.4194, elevationM: 16, timeZoneOffsetHours: -8, ianaTimeZone: 'America/Los_Angeles' },
+  { name: 'Tokyo', country: 'Japan', latDeg: 35.6762, lonDeg: 139.6503, elevationM: 40, timeZoneOffsetHours: 9, ianaTimeZone: 'Asia/Tokyo' },
+  { name: 'Sydney', country: 'Australia', latDeg: -33.8688, lonDeg: 151.2093, elevationM: 20, timeZoneOffsetHours: 11, ianaTimeZone: 'Australia/Sydney' },
+  { name: 'Singapore', country: 'Singapore', latDeg: 1.3521, lonDeg: 103.8198, elevationM: 15, timeZoneOffsetHours: 8, ianaTimeZone: 'Asia/Singapore' },
+  { name: 'Mumbai', country: 'India', latDeg: 19.076, lonDeg: 72.8777, elevationM: 14, timeZoneOffsetHours: 5.5, ianaTimeZone: 'Asia/Kolkata' },
+  { name: 'Cairo', country: 'Egypt', latDeg: 30.0444, lonDeg: 31.2357, elevationM: 23, timeZoneOffsetHours: 2, ianaTimeZone: 'Africa/Cairo' },
+  { name: 'Rio de Janeiro', country: 'Brazil', latDeg: -22.9068, lonDeg: -43.1729, elevationM: 11, timeZoneOffsetHours: -3, ianaTimeZone: 'America/Sao_Paulo' },
+  { name: 'Reykjavik', country: 'Iceland', latDeg: 64.1466, lonDeg: -21.9426, elevationM: 14, timeZoneOffsetHours: 0, ianaTimeZone: 'Atlantic/Reykjavik' },
+  { name: 'Tromsø (Arctic Circle+)', country: 'Norway', latDeg: 69.6492, lonDeg: 18.9553, elevationM: 6, timeZoneOffsetHours: 1, ianaTimeZone: 'Europe/Oslo' },
+  { name: 'McMurdo Station', country: 'Antarctica', latDeg: -77.846, lonDeg: 166.668, elevationM: 10, timeZoneOffsetHours: 13, ianaTimeZone: 'Antarctica/McMurdo' },
+  { name: 'North Pole', country: 'Arctic', latDeg: 89.9, lonDeg: 0, elevationM: 0, timeZoneOffsetHours: 0, ianaTimeZone: 'UTC' },
+  { name: 'South Pole', country: 'Antarctica', latDeg: -89.9, lonDeg: 0, elevationM: 2835, timeZoneOffsetHours: 0, ianaTimeZone: 'UTC' },
+  { name: 'Tropic of Capricorn (Atacama)', country: 'Chile', latDeg: -23.44, lonDeg: -69.0, elevationM: 2400, timeZoneOffsetHours: -3, ianaTimeZone: 'America/Santiago' },
+  { name: 'Tropic of Cancer (Aswan)', country: 'Egypt', latDeg: 23.44, lonDeg: 32.89, elevationM: 100, timeZoneOffsetHours: 2, ianaTimeZone: 'Africa/Cairo' },
+  { name: 'Equator (Quito)', country: 'Ecuador', latDeg: 0.0, lonDeg: -78.4678, elevationM: 2850, timeZoneOffsetHours: -5, ianaTimeZone: 'America/Guayaquil' },
 ];
 
 export interface SpeedOption {
@@ -339,10 +339,16 @@ export const SPEED_OPTIONS: SpeedOption[] = [
   { label: 'Real Time', secondsPerSec: 1 },
   { label: '1 min / s', secondsPerSec: 60 },
   { label: '1 hr / s', secondsPerSec: 3600 },
+  { label: '3 hr / s', secondsPerSec: 10800 }, // 10,800x default after memorial experience
   { label: '1 day / s', secondsPerSec: 86400 },
   { label: '1 mo / s', secondsPerSec: 86400 * 30.4375 },
   { label: '1 yr / s', secondsPerSec: 86400 * 365.25 },
 ];
+
+export const SPEED_INDEX_ONE_HOUR = 2;
+export const SPEED_INDEX_THREE_HOURS = 3;
+export const SPEED_INDEX_ONE_DAY = 4;
+export const SPEED_INDEX_ONE_MONTH = 5;
 
 export interface ExperimentPreset {
   id: string;

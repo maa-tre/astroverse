@@ -45,6 +45,11 @@ interface CompactTimeControlProps {
   onStepMs: (ms: number) => void;
   onSetDate: (d: Date) => void;
   onReturnToLive: () => void;
+  /** Optional Daylight Visualization annual cycle & seasonal shortcuts */
+  daylightQuickBar?: boolean;
+  showHourlyQuickSteps?: boolean;
+  playFullYearActive?: boolean;
+  onTogglePlayFullYear?: () => void;
 }
 
 const CAMERA_PRESETS: Array<{ id: CameraPreset; label: string }> = [
@@ -87,6 +92,10 @@ export function CompactTimeControl({
   onStepMs,
   onSetDate,
   onReturnToLive,
+  daylightQuickBar = false,
+  showHourlyQuickSteps = false,
+  playFullYearActive = false,
+  onTogglePlayFullYear,
 }: CompactTimeControlProps) {
   const [expanded, setExpanded] = useState(false);
 
@@ -359,9 +368,91 @@ export function CompactTimeControl({
         </div>
       )}
 
+      {/* Ultra-compact Daylight seasonal quick-jump bar (single sleek 28px row) */}
+      {daylightQuickBar && mode === 'solar-system' && (
+        <div className="px-2 sm:px-3 h-7 border-b border-slate-800/60 bg-[#080d17] flex items-center justify-between gap-1.5 overflow-x-auto no-scrollbar">
+          <div className="flex items-center gap-1 shrink-0">
+            {showHourlyQuickSteps && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => onStepMs(-3600_000)}
+                  title="Step backward 1 hour"
+                  className="h-5 px-1.5 rounded text-[10px] font-mono-tabular text-sky-200 border border-sky-400/35 hover:border-sky-400/60 hover:text-white cursor-pointer whitespace-nowrap"
+                >
+                  −1h
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onStepMs(3600_000)}
+                  title="Step forward 1 hour"
+                  className="h-5 px-1.5 rounded text-[10px] font-mono-tabular text-sky-200 border border-sky-400/35 hover:border-sky-400/60 hover:text-white cursor-pointer whitespace-nowrap"
+                >
+                  +1h
+                </button>
+              </>
+            )}
+            <button
+              type="button"
+              onClick={() => onStepMs(-86_400_000)}
+              title="Step backward 1 day"
+              className="h-5 px-1.5 rounded text-[10px] font-mono-tabular text-slate-300 border border-slate-700/70 hover:border-sky-400/50 hover:text-white cursor-pointer whitespace-nowrap"
+            >
+              −1d
+            </button>
+            <button
+              type="button"
+              onClick={() => onStepMs(86_400_000)}
+              title="Step forward 1 day"
+              className="h-5 px-1.5 rounded text-[10px] font-mono-tabular text-slate-300 border border-slate-700/70 hover:border-sky-400/50 hover:text-white cursor-pointer whitespace-nowrap"
+            >
+              +1d
+            </button>
+          </div>
+          <div className="flex items-center gap-1 shrink-0">
+            {decSolstice && (
+              <button
+                type="button"
+                onClick={() => onSetDate(decSolstice.date)}
+                className="h-5 px-2 rounded text-[10px] font-medium text-amber-200 border border-amber-400/35 bg-amber-500/10 hover:bg-amber-500/20 cursor-pointer whitespace-nowrap"
+              >
+                Dec Solstice
+              </button>
+            )}
+            {marchEquinox && (
+              <button
+                type="button"
+                onClick={() => onSetDate(marchEquinox.date)}
+                className="h-5 px-2 rounded text-[10px] font-medium text-sky-200 border border-sky-400/30 bg-sky-500/10 hover:bg-sky-500/20 cursor-pointer whitespace-nowrap"
+              >
+                Mar Equinox
+              </button>
+            )}
+            {juneSolstice && (
+              <button
+                type="button"
+                onClick={() => onSetDate(juneSolstice.date)}
+                className="h-5 px-2 rounded text-[10px] font-medium text-amber-200 border border-amber-400/35 bg-amber-500/10 hover:bg-amber-500/20 cursor-pointer whitespace-nowrap"
+              >
+                Jun Solstice
+              </button>
+            )}
+            {sepEquinox && (
+              <button
+                type="button"
+                onClick={() => onSetDate(sepEquinox.date)}
+                className="h-5 px-2 rounded text-[10px] font-medium text-sky-200 border border-sky-400/30 bg-sky-500/10 hover:bg-sky-500/20 cursor-pointer whitespace-nowrap"
+              >
+                Sep Equinox
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
       {/* Primary compact control row (always fits cleanly from 320px to 1920px) */}
       <div className="px-2 sm:px-3 h-9 flex items-center justify-between gap-1.5">
-        {/* Left: Play / Pause + Speed */}
+        {/* Left: Play / Pause + Optional Play Full Year + Speed */}
         <div className="flex items-center gap-1 shrink-0">
           <button
             type="button"
@@ -372,6 +463,21 @@ export function CompactTimeControl({
             {playing ? <Pause className="w-3 h-3" /> : <Play className="w-3 h-3" />}
             <span className="hidden sm:inline">{playing ? 'Pause' : 'Play'}</span>
           </button>
+
+          {onTogglePlayFullYear && (
+            <button
+              type="button"
+              onClick={onTogglePlayFullYear}
+              title="Continuously animate Earth's annual revolution around the Sun"
+              className={`h-7 px-2 rounded-md border text-[10.5px] font-semibold flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                playFullYearActive && playing
+                  ? 'bg-amber-500/20 border-amber-400/60 text-amber-200'
+                  : 'border-amber-400/35 bg-[#0d1421] text-amber-200/90 hover:border-amber-400/70'
+              }`}
+            >
+              <span>{playFullYearActive && playing ? 'Year Playing' : 'Play Full Year'}</span>
+            </button>
+          )}
 
           <select
             aria-label="Simulation speed"

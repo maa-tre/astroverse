@@ -5,6 +5,8 @@
   --font-display: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
   --font-body: "DM Sans", system-ui, -apple-system, sans-serif;
   --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, monospace;
+  --font-cinema-serif: "Cormorant Garamond", Georgia, "Times New Roman", serif;
+  --font-cinema-display: "Cinzel", Georgia, "Times New Roman", serif;
 
   /* Compact Typographic Scale */
   --text-page-title: 18px;

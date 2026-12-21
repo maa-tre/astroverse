@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowRight,
   ChevronDown,
@@ -10,7 +10,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import type { AppSection, ObserverLocation } from '../app/types';
-import { getNextSolstice } from '../astronomy/AstronomicalEvents';
+import { getNextAstronomicalEvent } from '../astronomy/AstronomicalEvents';
 import { computeObserverSky, getNextSunRiseSet } from '../astronomy/ObserverMath';
 import { computeLunarObserverData } from '../astronomy/LunarObserverMath';
 import { computeSolarIllumination } from '../astronomy/SolarPosition';
@@ -18,13 +18,16 @@ import {
   formatCoordLat,
   formatCoordLon,
   formatLocalDateLong,
+  formatLocalDateShort,
   formatLocalTime12,
   formatLocalTime24,
   formatUtcOffsetString,
   getCompassDirection,
   resolveTimeZone,
 } from '../utils/timeZone';
+import { AnalogClock } from '../components/AnalogClock';
 import { LocationSelector } from '../components/LocationSelector';
+import { MEMORIAL_DEDICATION } from '../memorial/memorialTypes';
 
 interface DashboardProps {
   location: ObserverLocation | null;
@@ -35,6 +38,7 @@ interface DashboardProps {
   onCancelChangeLocation: () => void;
   onClearLocation: () => void;
   onNavigate: (section: AppSection) => void;
+  onOpenMemorial?: () => void;
 }
 
 /** Restraint inline astronomical artwork for the Sun Observation shortcut */
@@ -92,13 +96,58 @@ export function Dashboard({
   onCancelChangeLocation,
   onClearLocation,
   onNavigate,
+  onOpenMemorial,
 }: DashboardProps) {
-  const [solsticeExpanded, setSolsticeExpanded] = useState(false);
+  const [eventExpanded, setEventExpanded] = useState(false);
+  // Real wall-clock timestamp aligned tightly to whole-second boundaries (strictly decoupled from sim time)
+  const [wallNowMs, setWallNowMs] = useState<number>(() => Math.max(liveNowMs, Date.now()));
+  const [transitionNotice, setTransitionNotice] = useState<string | null>(null);
+  const prevEventRef = useRef<{ id: string; name: string } | null>(null);
 
-  const liveNow = useMemo(() => new Date(liveNowMs), [liveNowMs]);
+  useEffect(() => {
+    let timer = 0;
+    const scheduleNext = () => {
+      const now = Date.now();
+      setWallNowMs(now);
+      const delay = 1000 - (now % 1000) + 12;
+      timer = window.setTimeout(scheduleNext, delay);
+    };
+    const handleResume = () => {
+      window.clearTimeout(timer);
+      scheduleNext();
+    };
+    scheduleNext();
+    window.addEventListener('focus', handleResume);
+    document.addEventListener('visibilitychange', handleResume);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener('focus', handleResume);
+      document.removeEventListener('visibilitychange', handleResume);
+    };
+  }, []);
+
+  const wallNow = useMemo(() => new Date(wallNowMs), [wallNowMs]);
+
+  const nextEvent = useMemo(
+    () => (location ? getNextAstronomicalEvent(wallNow, location.latDeg) : null),
+    [wallNow, location]
+  );
+
+  // Detect automatic event rollover when countdown reaches zero
+  useEffect(() => {
+    if (!nextEvent) return;
+    const prev = prevEventRef.current;
+    if (prev && prev.id !== nextEvent.id) {
+      setTransitionNotice(`${prev.name} passed · New countdown started`);
+      const t = window.setTimeout(() => setTransitionNotice(null), 6500);
+      prevEventRef.current = { id: nextEvent.id, name: nextEvent.name };
+      return () => window.clearTimeout(t);
+    }
+    prevEventRef.current = { id: nextEvent.id, name: nextEvent.name };
+  }, [nextEvent]);
 
   // Update sky readings every 30s without unnecessary work on 1Hz clock ticks
-  const summaryBucketMs = Math.floor(liveNowMs / 30_000) * 30_000;
+  const summaryBucketMs = Math.floor(wallNowMs / 30_000) * 30_000;
   const skySummary = useMemo(() => {
     if (!location) return null;
     const d = new Date(summaryBucketMs);
@@ -111,7 +160,7 @@ export function Dashboard({
   }, [location, summaryBucketMs]);
 
   // Clean location-first setup screen (shown until location chosen or when changing)
-  if (!location || changingLocation) {
+  if (!location || changingLocation || !nextEvent) {
     return (
       <main className="h-full w-full overflow-y-auto obs-scroll bg-[#04060b] px-3 py-5 sm:py-8 pb-16 lg:pb-8">
         <div className="mx-auto w-full max-w-lg">
@@ -126,12 +175,14 @@ export function Dashboard({
   }
 
   const tz = resolveTimeZone(location.ianaTimeZone, location.lonDeg);
-  const utcOffsetStr = formatUtcOffsetString(liveNow, tz);
-  const solstice = getNextSolstice(liveNow, location.latDeg);
+  const utcOffsetStr = formatUtcOffsetString(wallNow, tz);
   const pad2 = (n: number) => String(n).padStart(2, '0');
 
-  const eventLocalDate = formatLocalDateLong(solstice.eventDateUTC, tz);
-  const eventLocalTime = formatLocalTime12(solstice.eventDateUTC, tz, false);
+  const eventLocalDate = formatLocalDateShort(nextEvent.eventDateUTC, tz).toUpperCase();
+  const eventLocalTime = formatLocalTime12(nextEvent.eventDateUTC, tz, false);
+  const eventUtcOffsetStr = formatUtcOffsetString(nextEvent.eventDateUTC, tz);
+  const eventUtcInstant = nextEvent.eventDateUTC.toISOString().replace('T', ' ').slice(0, 19) + 'Z';
+  const prevEventLocalDate = formatLocalDateShort(nextEvent.previousEventDateUTC, tz);
 
   const sunUp = skySummary ? skySummary.sunSky.altitudeDeg > -0.833 : false;
   const moonUp = skySummary ? skySummary.moonSky.isAboveHorizon : false;
@@ -181,20 +232,25 @@ export function Dashboard({
           </div>
         </section>
 
-        {/* B & C. Primary Readings Row: Live Local Clock + Solstice Countdown */}
+        {/* B & C. Primary Readings Row: Analog + Digital Local Clock & Continuous Event Countdown */}
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-2.5 items-stretch">
-          {/* B. Live Local Clock */}
+          {/* B. Smooth Analog + Synchronized Digital Local Clock */}
           <section
-            aria-label="Live local clock"
+            aria-label="Live local analog and digital clock"
             className="lg:col-span-5 rounded-lg bg-[#080d16] border border-slate-800/90 p-3 flex flex-col justify-between gap-2.5"
           >
-            <div>
-              <div className="text-[10px] font-medium text-slate-400 uppercase tracking-wider">Local time</div>
-              <div className="mt-1 font-mono-tabular text-[24px] sm:text-[28px] font-medium tracking-tight text-slate-100 leading-none">
-                {formatLocalTime12(liveNow, tz, true)}
-              </div>
-              <div className="mt-1.5 text-[11.5px] text-slate-300">
-                {formatLocalDateLong(liveNow, tz)}
+            <div className="flex items-center gap-3 sm:gap-3.5 min-w-0">
+              <AnalogClock timeZone={tz} size={82} className="sm:w-[88px] sm:h-[88px]" />
+              <div className="min-w-0 flex-1">
+                <div className="text-[10px] font-medium text-slate-400 uppercase tracking-wider">
+                  Local time
+                </div>
+                <div className="mt-1 font-mono-tabular text-[20px] sm:text-[23px] font-medium tracking-tight text-slate-100 leading-none whitespace-nowrap">
+                  {formatLocalTime12(wallNow, tz, true)}
+                </div>
+                <div className="mt-1.5 text-[11px] text-slate-300 leading-snug truncate">
+                  {formatLocalDateLong(wallNow, tz)}
+                </div>
               </div>
             </div>
             <div className="pt-2 border-t border-slate-800/70 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[10.5px] text-slate-400 font-mono-tabular">
@@ -204,30 +260,43 @@ export function Dashboard({
             </div>
           </section>
 
-          {/* C. Next Solstice Countdown */}
+          {/* C. Continuous Next Astronomical Event Countdown */}
           <section
-            aria-label="Next solstice countdown"
+            aria-label="Next astronomical event countdown"
             className="lg:col-span-7 rounded-lg bg-[#080d16] border border-slate-800/90 p-3 flex flex-col justify-between gap-2.5"
           >
             <div className="flex items-start justify-between gap-2">
-              <div>
-                <div className="text-[10px] font-medium text-slate-400 uppercase tracking-wider">Next solstice</div>
-                <h2 className="mt-0.5 font-display text-[15px] sm:text-[17px] font-semibold text-amber-200 tracking-tight leading-tight">
-                  {solstice.seasonLabel}
-                </h2>
+              <div className="min-w-0">
+                <div className="text-[10px] font-medium text-slate-400 uppercase tracking-wider">
+                  Next astronomical event
+                </div>
+                <div className="mt-0.5 flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+                  <h2 className="font-display text-[15px] sm:text-[17px] font-semibold text-amber-200 tracking-tight leading-tight uppercase">
+                    {nextEvent.name}
+                  </h2>
+                  <span className="text-[11px] text-slate-300/90">
+                    {nextEvent.seasonalName}
+                  </span>
+                </div>
               </div>
               <span className="text-[10px] text-slate-400 text-right shrink-0 mt-0.5">
-                {location.latDeg >= 0 ? 'Northern Hemisphere' : 'Southern Hemisphere'}
+                {nextEvent.hemisphereLabel}
               </span>
             </div>
+
+            {transitionNotice && (
+              <div className="text-[10px] font-mono-tabular text-sky-300/95 tracking-wide">
+                {transitionNotice}
+              </div>
+            )}
 
             {/* Clean tabular countdown grid */}
             <div className="grid grid-cols-4 gap-1.5 sm:gap-2">
               {[
-                { value: String(solstice.days), label: 'Days' },
-                { value: pad2(solstice.hours), label: 'Hours' },
-                { value: pad2(solstice.minutes), label: 'Min' },
-                { value: pad2(solstice.seconds), label: 'Sec' },
+                { value: pad2(nextEvent.days), label: 'Days' },
+                { value: pad2(nextEvent.hours), label: 'Hours' },
+                { value: pad2(nextEvent.minutes), label: 'Min' },
+                { value: pad2(nextEvent.seconds), label: 'Sec' },
               ].map((cell) => (
                 <div
                   key={cell.label}
@@ -236,24 +305,27 @@ export function Dashboard({
                   <div className="font-mono-tabular text-[17px] sm:text-[21px] font-medium text-slate-100 leading-none">
                     {cell.value}
                   </div>
-                  <div className="mt-1 text-[9.5px] text-slate-400 uppercase tracking-wider">{cell.label}</div>
+                  <div className="mt-1 text-[9.5px] text-slate-400 uppercase tracking-wider">
+                    {cell.label}
+                  </div>
                 </div>
               ))}
             </div>
 
-            {/* Local event instant + expand toggle */}
+            {/* Local event date/time + expand toggle */}
             <div className="pt-2 border-t border-slate-800/70 flex flex-wrap items-center justify-between gap-1.5">
-              <div className="text-[11px] text-slate-300 font-mono-tabular">
-                {eventLocalDate} · {eventLocalTime}
+              <div className="text-[10.5px] text-slate-300 font-mono-tabular">
+                <span className="text-slate-400">EVENT:</span> {eventLocalDate} · {eventLocalTime}{' '}
+                <span className="text-slate-500">({eventUtcOffsetStr})</span>
               </div>
               <button
                 type="button"
-                onClick={() => setSolsticeExpanded((v) => !v)}
-                aria-expanded={solsticeExpanded}
+                onClick={() => setEventExpanded((v) => !v)}
+                aria-expanded={eventExpanded}
                 className="px-1.5 py-0.5 flex items-center gap-0.5 text-[11px] font-medium text-sky-300 hover:text-sky-200 cursor-pointer transition-colors"
               >
-                <span>{solsticeExpanded ? 'Less' : 'Details'}</span>
-                {solsticeExpanded ? (
+                <span>{eventExpanded ? 'Less' : 'Details'}</span>
+                {eventExpanded ? (
                   <ChevronUp className="w-3.5 h-3.5" />
                 ) : (
                   <ChevronDown className="w-3.5 h-3.5" />
@@ -261,13 +333,23 @@ export function Dashboard({
               </button>
             </div>
 
-            {/* Expandable astronomical solstice details (hidden by default) */}
-            {solsticeExpanded && skySummary && (
+            {/* Expandable astronomical event details (hidden by default) */}
+            {eventExpanded && skySummary && (
               <dl className="grid grid-cols-2 sm:grid-cols-3 gap-x-3 gap-y-2 pt-2 border-t border-slate-800/70 text-[10.5px]">
                 <div>
                   <dt className="text-slate-400 text-[9.5px]">UTC Instant</dt>
+                  <dd className="font-mono-tabular text-slate-200">{eventUtcInstant}</dd>
+                </div>
+                <div>
+                  <dt className="text-slate-400 text-[9.5px]">Ecliptic Longitude</dt>
                   <dd className="font-mono-tabular text-slate-200">
-                    {solstice.eventDateUTC.toISOString().replace('T', ' ').slice(0, 16)}Z
+                    {nextEvent.eclipticLonDeg}° (Apparent)
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-slate-400 text-[9.5px]">Previous Event</dt>
+                  <dd className="font-mono-tabular text-slate-200 truncate">
+                    {nextEvent.previousEventName} · {prevEventLocalDate}
                   </dd>
                 </div>
                 <div>
@@ -284,21 +366,10 @@ export function Dashboard({
                   </dd>
                 </div>
                 <div>
-                  <dt className="text-slate-400 text-[9.5px]">Next Sunrise</dt>
+                  <dt className="text-slate-400 text-[9.5px]">Next Sunrise / Sunset</dt>
                   <dd className="font-mono-tabular text-slate-200">
-                    {formatLocalTime24(skySummary.nextSun.nextSunriseUTC, tz)}
-                  </dd>
-                </div>
-                <div>
-                  <dt className="text-slate-400 text-[9.5px]">Next Sunset</dt>
-                  <dd className="font-mono-tabular text-slate-200">
+                    {formatLocalTime24(skySummary.nextSun.nextSunriseUTC, tz)} /{' '}
                     {formatLocalTime24(skySummary.nextSun.nextSunsetUTC, tz)}
-                  </dd>
-                </div>
-                <div>
-                  <dt className="text-slate-400 text-[9.5px]">Daylight Today</dt>
-                  <dd className="font-mono-tabular text-slate-200">
-                    {skySummary.sunSky.daylightHours.toFixed(1)} hrs
                   </dd>
                 </div>
               </dl>
@@ -401,6 +472,20 @@ export function Dashboard({
             <span>3D Solar System</span>
           </button>
         </section>
+
+        {/* Quiet memorial dedication marker */}
+        <footer className="pt-3 border-t border-slate-800/55 flex flex-wrap items-center justify-between gap-2 text-[10.5px] text-slate-500">
+          <span className="tracking-[0.02em]">{MEMORIAL_DEDICATION.footerLabel}</span>
+          {onOpenMemorial && (
+            <button
+              type="button"
+              onClick={onOpenMemorial}
+              className="text-[10.5px] text-slate-400 hover:text-slate-200 underline underline-offset-4 decoration-slate-700 hover:decoration-slate-400 cursor-pointer transition-colors"
+            >
+              {MEMORIAL_DEDICATION.modeLabel}
+            </button>
+          )}
+        </footer>
       </div>
     </main>
   );

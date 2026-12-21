@@ -207,13 +207,20 @@ export interface DaylightNightSummary {
   isHypotheticalTilt: boolean;
 }
 
+export type DaylightCameraMode = 'side-on' | 'sun-facing' | 'orbital-free';
+export type DaylightTemporalMode = 'daily' | 'annual-seasonal';
+
 export interface DaylightVizSettings {
-  daylightOverlay: boolean;
+  temporalMode: DaylightTemporalMode;
+  cameraMode: DaylightCameraMode;
+  comparisonMode: boolean;
+  incidenceMap: boolean;
   twilightBands: boolean;
   polarShading: boolean;
   subsolarLatLine: boolean;
-  watchMoveActive: boolean;
+  parallelRays: boolean;
   highlightedLatDeg: number | null;
+  playFullYear: boolean;
 }
 
 export type HemisphereTrend = 'increasing' | 'decreasing' | 'turning-point';
@@ -289,6 +296,30 @@ export interface LunarObserverData {
     altitudeDeg: number;
     azimuthDeg: number;
   }>;
+}
+
+export type AstronomicalSeasonEventKind =
+  | 'march-equinox'
+  | 'june-solstice'
+  | 'september-equinox'
+  | 'december-solstice';
+
+export interface SeasonalEventCountdownInfo {
+  id: string;
+  kind: AstronomicalSeasonEventKind;
+  eventType: 'equinox' | 'solstice';
+  name: string; // Global astronomical name (e.g., "March Equinox")
+  seasonalName: string; // Hemisphere-aware seasonal name (e.g., "Spring Equinox" or "Autumn Equinox")
+  hemisphereLabel: 'Northern Hemisphere' | 'Southern Hemisphere';
+  eclipticLonDeg: 0 | 90 | 180 | 270;
+  eventDateUTC: Date;
+  previousEventName: string;
+  previousEventDateUTC: Date;
+  days: number;
+  hours: number;
+  minutes: number;
+  seconds: number;
+  totalRemainingMs: number;
 }
 
 export interface SolsticeCountdownInfo {

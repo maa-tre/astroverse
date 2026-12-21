@@ -24,6 +24,11 @@ import { computeSolarIllumination } from '../astronomy/SolarPosition';
 import { sampleKeplerOrbit } from '../astronomy/OrbitalMechanics';
 import { getAnnualEvents } from '../astronomy/AstronomicalEvents';
 import { computeDaylightHoursAnalytic, computeObserverSky } from '../astronomy/ObserverMath';
+import {
+  computeSurfaceIncidence,
+  snapDateToLocalSolarTime,
+  type SurfaceIncidenceResult,
+} from '../astronomy/SurfaceIncidence';
 import { getScaleProfile } from '../engine/ScaleManager';
 import {
   createEarthRig,
@@ -35,6 +40,12 @@ import {
   type SunRig,
 } from '../objects/PlanetFactory';
 import { createSkyDomeScene, type SkyDomeRig } from '../objects/SkyDomeScene';
+import {
+  createMemorialParticles,
+  type MemorialParticleRig,
+} from '../memorial/MemorialVisuals';
+import { MemorialSequenceController } from '../memorial/MemorialSequenceController';
+import type { MemorialFrameSnapshot, MemorialStage } from '../memorial/memorialTypes';
 
 export interface ProjectedLabel {
   id: string;
@@ -43,15 +54,20 @@ export interface ProjectedLabel {
   y: number;
   color: string;
   sub?: string;
-  kind?: 'body' | 'circle' | 'subsolar' | 'event';
+  kind?: 'body' | 'circle' | 'subsolar' | 'event' | 'normal' | 'angle';
   detailLines?: string[];
 }
+
+export type EarthIntroPhase = 'idle' | 'dot' | 'approach' | 'orbit';
 
 export interface ObservatoryCallbacks {
   onSelectBody: (id: BodyId | null) => void;
   onPickLocation: (latDeg: number, lonDeg: number) => void;
   onLabelsUpdate: (labels: ProjectedLabel[]) => void;
   onContextLost?: (lost: boolean) => void;
+  onUserCameraOrbit?: () => void;
+  onEarthIntroPhaseChange?: (phase: EarthIntroPhase) => void;
+  onMemorialStageChange?: (stage: MemorialStage) => void;
 }
 
 export interface EngineStateSnapshot {
@@ -73,6 +89,11 @@ export interface EngineStateSnapshot {
 const _v1 = new THREE.Vector3();
 const _v2 = new THREE.Vector3();
 const _v3 = new THREE.Vector3();
+const _v4 = new THREE.Vector3();
+const _v5 = new THREE.Vector3();
+const _incOrigin = new THREE.Vector3();
+const _incNorm = new THREE.Vector3();
+const _incSun = new THREE.Vector3();
 const _q1 = new THREE.Quaternion();
 const _up = new THREE.Vector3(0, 1, 0);
 
@@ -120,6 +141,7 @@ export class ObservatoryEngine {
   private velocityTipWorld = new THREE.Vector3();
   private earthSpeedKmS = 29.78;
   private sunToEarthLine: THREE.Line;
+  private latestIncidence: SurfaceIncidenceResult | null = null;
 
   private state: EngineStateSnapshot;
   private currentYearCached = -1;
@@ -141,6 +163,48 @@ export class ObservatoryEngine {
     targetPos: new THREE.Vector3(),
     targetLook: new THREE.Vector3(),
     active: false,
+  };
+
+  private starFieldGroup: THREE.Group;
+  private starFieldMat: THREE.PointsMaterial | null = null;
+  private sceneBgColor = new THREE.Color(0x04060b);
+  private readonly introBgDeep = new THREE.Color(0x000103);
+  private readonly introBgNormal = new THREE.Color(0x04060b);
+  private earthIntro = {
+    phase: 'idle' as EarthIntroPhase,
+    startTimeMs: 0,
+    holdSec: 0.75,
+    approachSec: 5.0,
+    startDist: 540,
+    endDist: 7.2,
+    startAz: 0,
+    endAz: 0,
+    startElevYNorm: 0.14,
+    endElevYNorm: 0.103,
+    orbitStartTimeMs: 0,
+    orbitAngle: 0,
+    orbitHorizR: 7.1,
+    orbitElevY: 0.74,
+    orbitAngleSpeed: 0.042, // rad/s (~2.4°/s) gentle camera orbit independent of Earth spin
+    lastNear: 0.01,
+    hideClutter: false,
+  };
+
+  private memorialParticles: MemorialParticleRig;
+  private memorialParticlesEnabled = false;
+  private memorialParticlesOpacity = 0;
+  private memorial = new MemorialSequenceController();
+  private memorialShowSolsticeGuides = false;
+  private memorialVoidBg = new THREE.Color('#010205');
+
+  private solsticeSweep = {
+    active: false,
+    startTimeMs: 0,
+    durationSec: 8.5,
+    startAngle: 0,
+    endAngle: 0,
+    dist: 7.0,
+    elevY: 0.78,
   };
 
   private followBody: BodyId | null = null;
@@ -190,8 +254,18 @@ export class ObservatoryEngine {
 
     // Main astronomical scene
     this.scene = new THREE.Scene();
-    this.scene.background = new THREE.Color(0x04060b);
-    this.scene.add(createStarField(4200));
+    this.scene.background = this.sceneBgColor;
+    this.starFieldGroup = createStarField(4200);
+    this.starFieldGroup.traverse((obj) => {
+      if ((obj as THREE.Points).isPoints && (obj as THREE.Points).material instanceof THREE.PointsMaterial) {
+        this.starFieldMat = (obj as THREE.Points).material as THREE.PointsMaterial;
+      }
+    });
+    this.scene.add(this.starFieldGroup);
+
+    // Optional restrained deep-space particles (off by default unless user toggles on)
+    this.memorialParticles = createMemorialParticles(150);
+    this.scene.add(this.memorialParticles.points);
 
     // Gentle cool starlight ambient so outer planet night sides are barely readable
     const hemi = new THREE.HemisphereLight(0x88b4ff, 0x101622, 0.28);
@@ -208,6 +282,20 @@ export class ObservatoryEngine {
     this.controls.maxDistance = 1200;
     this.controls.addEventListener('start', () => {
       this.camTransition.active = false;
+      if (this.solsticeSweep.active) {
+        this.solsticeSweep.active = false;
+      }
+      if (this.earthIntro.phase === 'orbit') {
+        this.earthIntro.phase = 'idle';
+        this.callbacks.onEarthIntroPhaseChange?.('idle');
+      }
+      if (
+        this.state.isolatedEarthMode &&
+        !this.state.daylightViz?.comparisonMode &&
+        this.state.daylightViz?.cameraMode !== 'orbital-free'
+      ) {
+        this.callbacks.onUserCameraOrbit?.();
+      }
     });
 
     // Dedicated "Stand on Earth" sky dome scene & camera
@@ -444,6 +532,8 @@ export class ObservatoryEngine {
   public updateState(next: EngineStateSnapshot) {
     const prevStand = this.state.standOnEarthMode;
     const prevQuality = this.state.quality;
+    const prevComp = Boolean(this.state.daylightViz?.comparisonMode);
+    const nextComp = Boolean(next.daylightViz?.comparisonMode);
     this.state = { ...next };
 
     if (prevQuality !== next.quality) {
@@ -454,6 +544,17 @@ export class ObservatoryEngine {
     if (prevStand !== next.standOnEarthMode) {
       this.controls.enabled = !next.standOnEarthMode;
       this.skyControls.enabled = next.standOnEarthMode;
+    }
+
+    if (!prevComp && nextComp && next.isolatedEarthMode) {
+      const eR = getScaleProfile(next.scaleMode).getBodyRadius('earth');
+      const target = this.controls.target.clone();
+      const ySign = next.observer.latDeg < 0 ? -1 : 1;
+      this.camera.position
+        .copy(target)
+        .add(new THREE.Vector3(eR * 2.5, ySign * eR * 3.1, eR * 2.1));
+      this.controls.update();
+      this.camTransition.active = false;
     }
 
     this.rebuildOrbitsAndEvents(false);
@@ -469,7 +570,285 @@ export class ObservatoryEngine {
     return Math.min(rawDpr, 2);
   }
 
+  private computeEarthTiltSideFraming(dateMs: number) {
+    const date = new Date(dateMs);
+    const scale = getScaleProfile(this.state.scaleMode);
+    const states = getAllBodyStates(
+      date,
+      this.state.frame,
+      this.state.overrides.forceCircularOrbit
+    );
+    const ePosT = eclipticToThree(scale.mapPositionAU(states.earth.posAU));
+    const ePos = new THREE.Vector3(ePosT.x, ePosT.y, ePosT.z);
+    const eR = scale.getBodyRadius('earth');
+    const sunPosT = eclipticToThree(scale.mapPositionAU(states.sun.posAU));
+    const sunPos = new THREE.Vector3(sunPosT.x, sunPosT.y, sunPosT.z);
+    const toSun = sunPos.clone().sub(ePos).normalize();
+    const perp = new THREE.Vector3(0, 1, 0).cross(toSun).normalize();
+    const endOffset = perp.clone().multiplyScalar(eR * 4.35).add(new THREE.Vector3(0, eR * 0.45, 0));
+    const endDist = endOffset.length();
+    const endDir = endOffset.clone().normalize();
+    return { ePos, eR, toSun, perp, endOffset, endDist, endDir };
+  }
+
+  private restoreIntroVisuals() {
+    this.sceneBgColor.copy(this.introBgNormal);
+    if (this.starFieldMat) this.starFieldMat.opacity = 0.92;
+    this.earthIntro.hideClutter = false;
+    this.controls.enabled = !this.state.standOnEarthMode;
+    const targetNear = this.state.scaleMode === 'true-scale' ? 0.0005 : 0.01;
+    if (Math.abs(this.camera.near - targetNear) > 1e-6) {
+      this.camera.near = targetNear;
+      this.camera.updateProjectionMatrix();
+    }
+    this.earthIntro.lastNear = targetNear;
+  }
+
+  public startEarthIntro() {
+    const dateMs = this.simTimeProvider();
+    const { ePos, eR, toSun, perp, endOffset, endDist, endDir } =
+      this.computeEarthTiltSideFraming(dateMs);
+
+    // Calibrate Shot 1 distance dynamically from real FOV & viewport height so the real 3D Earth
+    // subtends ~5.5px (desktop) / ~6.5px (mobile portrait) — an unmistakable Pale Blue Dot.
+    const hPx = Math.max(240, this.container.clientHeight || window.innerHeight);
+    const wPx = Math.max(240, this.container.clientWidth || window.innerWidth);
+    const targetPx = wPx < 640 ? 6.5 : 5.5;
+    const halfTan = Math.tan(this.camera.fov * DEG2RAD * 0.5);
+    const rawStartDist = (eR * hPx) / (targetPx * halfTan);
+    const startDist = Math.max(eR * 120, Math.min(eR * 520, rawStartDist));
+
+    // Place Shot 1 camera at a sunlit ~36° phase angle so ~90% of Earth's disc gleams pale blue
+    const startDir = toSun
+      .clone()
+      .multiplyScalar(Math.cos(36 * DEG2RAD))
+      .addScaledVector(perp, Math.sin(36 * DEG2RAD))
+      .add(new THREE.Vector3(0, 0.12, 0))
+      .normalize();
+
+    const startAz = Math.atan2(startDir.z, startDir.x);
+    const endAz = Math.atan2(endDir.z, endDir.x);
+
+    this.earthIntro.phase = 'dot';
+    this.earthIntro.startTimeMs = performance.now();
+    this.earthIntro.startDist = startDist;
+    this.earthIntro.endDist = endDist;
+    this.earthIntro.startAz = startAz;
+    this.earthIntro.endAz = endAz;
+    this.earthIntro.startElevYNorm = startDir.y;
+    this.earthIntro.endElevYNorm = endDir.y;
+    this.earthIntro.hideClutter = true;
+
+    this.followBody = 'earth';
+    this.lastFollowPos.copy(ePos);
+    this.camTransition.active = false;
+    this.controls.enabled = false;
+    this.controls.target.copy(ePos);
+
+    // Position camera immediately before the first frame renders so there is zero Solar System flash
+    const initNear = Math.max(0.0005, Math.min(2.0, startDist * 0.004));
+    this.camera.near = initNear;
+    this.camera.far = Math.max(12000, startDist * 8);
+    this.camera.updateProjectionMatrix();
+    this.earthIntro.lastNear = initNear;
+
+    this.camera.position.copy(ePos).addScaledVector(startDir, startDist);
+    this.camera.lookAt(ePos);
+
+    this.sceneBgColor.copy(this.introBgDeep);
+    if (this.starFieldMat) this.starFieldMat.opacity = 0.38;
+
+    this.earthIntro.orbitHorizR = Math.hypot(endOffset.x, endOffset.z);
+    this.earthIntro.orbitElevY = endOffset.y;
+    this.earthIntro.orbitAngle = endAz;
+
+    this.callbacks.onLabelsUpdate([]);
+    this.callbacks.onEarthIntroPhaseChange?.('dot');
+  }
+
+  public skipEarthIntro() {
+    if (this.earthIntro.phase !== 'dot' && this.earthIntro.phase !== 'approach') return;
+    const { ePos, endOffset, endDist, endDir } = this.computeEarthTiltSideFraming(
+      this.simTimeProvider()
+    );
+    this.restoreIntroVisuals();
+    this.followBody = 'earth';
+    this.lastFollowPos.copy(ePos);
+    this.controls.target.copy(ePos);
+    this.camera.position.copy(ePos).add(endOffset);
+    this.camera.lookAt(ePos);
+    this.controls.update();
+
+    this.earthIntro.phase = 'orbit';
+    this.earthIntro.orbitStartTimeMs = performance.now();
+    this.earthIntro.orbitAngle = Math.atan2(endDir.z, endDir.x);
+    this.earthIntro.orbitHorizR = Math.hypot(endOffset.x, endOffset.z);
+    this.earthIntro.orbitElevY = endOffset.y;
+    this.earthIntro.endDist = endDist;
+    this.callbacks.onEarthIntroPhaseChange?.('orbit');
+  }
+
+  public stopEarthIntro() {
+    if (this.solsticeSweep.active) {
+      this.solsticeSweep.active = false;
+    }
+    if (this.memorial.active) {
+      const { ePos } = this.computeEarthTiltSideFraming(this.simTimeProvider());
+      this.memorial.stop('idle');
+      this.memorialShowSolsticeGuides = false;
+      this.earthRig.root.position.copy(ePos);
+      this.restoreIntroVisuals();
+      this.callbacks.onMemorialStageChange?.('idle');
+    }
+    if (this.earthIntro.phase === 'idle') return;
+    const wasHidden = this.earthIntro.hideClutter;
+    this.earthIntro.phase = 'idle';
+    if (wasHidden) this.restoreIntroVisuals();
+    this.callbacks.onEarthIntroPhaseChange?.('idle');
+  }
+
+  public setMemorialParticlesEnabled(enabled: boolean) {
+    this.memorialParticlesEnabled = enabled;
+  }
+
+  public getMemorialSnapshot(): MemorialFrameSnapshot {
+    return this.memorial.getSnapshot();
+  }
+
+  public startMemorialSequence() {
+    this.solsticeSweep.active = false;
+    this.earthIntro.phase = 'idle';
+    this.memorialShowSolsticeGuides = false;
+
+    const framing = this.computeEarthTiltSideFraming(this.simTimeProvider());
+    const hPx = Math.max(240, this.container.clientHeight || window.innerHeight);
+    const wPx = Math.max(240, this.container.clientWidth || window.innerWidth);
+    const targetPx = wPx < 640 ? 6.5 : 5.5;
+    const halfTan = Math.tan(this.camera.fov * DEG2RAD * 0.5);
+    const pbdDist = Math.max(
+      framing.eR * 120,
+      Math.min(framing.eR * 520, (framing.eR * hPx) / (targetPx * halfTan))
+    );
+
+    const nowMs = performance.now();
+    this.memorial.start(
+      {
+        earthPos: framing.ePos,
+        earthRadius: framing.eR,
+        toSun: framing.toSun,
+        perp: framing.perp,
+        endOffset: framing.endOffset,
+        endDist: framing.endDist,
+        endDir: framing.endDir,
+        pbdDist,
+        southernHemisphere: this.state.observer.latDeg < 0,
+      },
+      nowMs
+    );
+
+    this.earthIntro.hideClutter = true;
+    this.followBody = 'earth';
+    this.lastFollowPos.copy(framing.ePos);
+    this.camTransition.active = false;
+    this.controls.enabled = false;
+    this.controls.target.copy(framing.ePos);
+
+    // Position camera immediately at Scene 1 ("Our Home") so there is zero jump/flash
+    const step = this.memorial.step(framing.ePos, nowMs);
+    this.camera.near = step.cameraNear;
+    this.camera.far = step.cameraFar;
+    this.camera.updateProjectionMatrix();
+    this.camera.position.copy(step.cameraPos);
+    this.controls.target.copy(step.cameraLookAt);
+    this.camera.lookAt(step.cameraLookAt);
+
+    this.sceneBgColor.lerpColors(this.introBgNormal, this.memorialVoidBg, step.bgDarkness);
+    if (this.starFieldMat) this.starFieldMat.opacity = step.starOpacity;
+    this.earthRig.root.position.copy(framing.ePos);
+    this.callbacks.onLabelsUpdate([]);
+    this.callbacks.onMemorialStageChange?.('scene-1-home');
+  }
+
+  public skipMemorialSequence() {
+    if (!this.memorial.active) return;
+    const { ePos, endOffset, endDist, endDir } = this.computeEarthTiltSideFraming(
+      this.simTimeProvider()
+    );
+    this.memorial.stop('complete');
+    this.memorialShowSolsticeGuides = false;
+    this.earthRig.root.position.copy(ePos);
+    this.restoreIntroVisuals();
+
+    this.followBody = 'earth';
+    this.lastFollowPos.copy(ePos);
+    this.controls.target.copy(ePos);
+    this.camera.position.copy(ePos).add(endOffset);
+    this.camera.lookAt(ePos);
+    this.controls.update();
+
+    this.earthIntro.phase = 'orbit';
+    this.earthIntro.orbitStartTimeMs = performance.now();
+    this.earthIntro.orbitAngle = Math.atan2(endDir.z, endDir.x);
+    this.earthIntro.orbitHorizR = Math.hypot(endOffset.x, endOffset.z);
+    this.earthIntro.orbitElevY = endOffset.y;
+    this.earthIntro.endDist = endDist;
+    this.callbacks.onMemorialStageChange?.('complete');
+    this.callbacks.onEarthIntroPhaseChange?.('orbit');
+  }
+
+  /**
+   * December Solstice cinematic lighting sweep:
+   * Moves the camera smoothly from Earth's dark night side across the terminator
+   * to the sunlit hemisphere using Earth's exact astronomical Sun direction.
+   */
+  public startSolsticeLightingSweep() {
+    if (this.memorial.active) {
+      this.skipMemorialSequence();
+    }
+    this.earthIntro.phase = 'idle';
+    this.earthIntro.hideClutter = false;
+    this.camTransition.active = false;
+    this.restoreIntroVisuals();
+
+    const { ePos, eR, toSun, perp } = this.computeEarthTiltSideFraming(this.simTimeProvider());
+    // Start slightly on the night side so sunlight gradually reveals the planet across the terminator
+    const startDir = toSun
+      .clone()
+      .multiplyScalar(-0.78)
+      .addScaledVector(perp, 0.62)
+      .normalize();
+    const endDir = toSun
+      .clone()
+      .multiplyScalar(0.54)
+      .addScaledVector(perp, 0.84)
+      .normalize();
+
+    const startAngle = Math.atan2(startDir.z, startDir.x);
+    const endAngle = Math.atan2(endDir.z, endDir.x);
+
+    this.solsticeSweep.active = true;
+    this.solsticeSweep.startTimeMs = performance.now();
+    this.solsticeSweep.startAngle = startAngle;
+    this.solsticeSweep.endAngle = endAngle;
+    this.solsticeSweep.dist = eR * 4.15;
+    this.solsticeSweep.elevY = eR * 0.48;
+
+    this.followBody = 'earth';
+    this.lastFollowPos.copy(ePos);
+    this.controls.enabled = !this.state.standOnEarthMode;
+    this.controls.target.copy(ePos);
+    this.camera.position.set(
+      ePos.x + Math.cos(startAngle) * this.solsticeSweep.dist,
+      ePos.y + this.solsticeSweep.elevY,
+      ePos.z + Math.sin(startAngle) * this.solsticeSweep.dist
+    );
+    this.camera.lookAt(ePos);
+  }
+
   public applyCameraPreset(preset: CameraPreset, instant = false) {
+    if (this.earthIntro.phase !== 'idle' || this.memorial.active || this.solsticeSweep.active) {
+      this.stopEarthIntro();
+    }
     const date = new Date(this.simTimeProvider());
     const scale = getScaleProfile(this.state.scaleMode);
     const states = getAllBodyStates(
@@ -516,9 +895,9 @@ export class ObservatoryEngine {
         targetLook.copy(ePos);
         targetPos
           .copy(ePos)
-          .addScaledVector(toSun, eR * 2.9)
-          .addScaledVector(perp, eR * 2.3)
-          .add(new THREE.Vector3(0, eR * 1.0, 0));
+          .addScaledVector(toSun, eR * 2.8)
+          .addScaledVector(perp, eR * 2.2)
+          .add(new THREE.Vector3(0, eR * 1.15, 0));
         this.followBody = 'earth';
         break;
       case 'earth-day-side':
@@ -526,8 +905,8 @@ export class ObservatoryEngine {
         targetPos
           .copy(ePos)
           .addScaledVector(toSun, eR * 3.85)
-          .addScaledVector(perp, eR * 0.45)
-          .add(new THREE.Vector3(0, eR * 0.55, 0));
+          .addScaledVector(perp, eR * 0.25)
+          .add(new THREE.Vector3(0, eR * 0.35, 0));
         this.followBody = 'earth';
         break;
       case 'earth-night-side':
@@ -535,8 +914,8 @@ export class ObservatoryEngine {
         targetPos
           .copy(ePos)
           .addScaledVector(toSun, -eR * 3.85)
-          .addScaledVector(perp, -eR * 0.45)
-          .add(new THREE.Vector3(0, eR * 0.55, 0));
+          .addScaledVector(perp, -eR * 0.25)
+          .add(new THREE.Vector3(0, eR * 0.35, 0));
         this.followBody = 'earth';
         break;
       case 'earth-north-pole':
@@ -550,9 +929,9 @@ export class ObservatoryEngine {
         this.followBody = 'earth';
         break;
       case 'earth-tilt-side':
-        // Classic textbook side view perpendicular to Sun-Earth line so 23.44° lean pops dramatically!
+        // Classic 90° side-on sunlight incidence view: incoming sunlight enters horizontally from left
         targetLook.copy(ePos);
-        targetPos.copy(ePos).addScaledVector(perp, eR * 5.1).add(new THREE.Vector3(0, eR * 0.35, 0));
+        targetPos.copy(ePos).addScaledVector(perp, eR * 4.35).add(new THREE.Vector3(0, eR * 0.45, 0));
         this.followBody = 'earth';
         break;
       case 'ecliptic-edge':
@@ -582,6 +961,9 @@ export class ObservatoryEngine {
   }
 
   public focusOnBody(id: BodyId) {
+    if (this.earthIntro.phase !== 'idle') {
+      this.stopEarthIntro();
+    }
     if (id === 'earth') {
       this.applyCameraPreset('earth-focus');
       return;
@@ -608,6 +990,18 @@ export class ObservatoryEngine {
   }
 
   public zoomBy(factor: number) {
+    if (this.solsticeSweep.active) {
+      this.solsticeSweep.active = false;
+    }
+    if (this.earthIntro.phase === 'orbit') {
+      this.stopEarthIntro();
+    } else if (
+      this.memorial.active ||
+      this.earthIntro.phase === 'dot' ||
+      this.earthIntro.phase === 'approach'
+    ) {
+      return;
+    }
     const target = this.state.standOnEarthMode ? this.skyControls.target : this.controls.target;
     const cam = this.state.standOnEarthMode ? this.skyCamera : this.camera;
     const offset = cam.position.clone().sub(target);
@@ -634,7 +1028,14 @@ export class ObservatoryEngine {
   }
 
   private handlePointerUp(e: PointerEvent) {
-    if (this.state.standOnEarthMode) return;
+    if (
+      this.state.standOnEarthMode ||
+      this.memorial.active ||
+      this.earthIntro.phase === 'dot' ||
+      this.earthIntro.phase === 'approach'
+    ) {
+      return;
+    }
     const moved = Math.hypot(
       e.clientX - this.pointerDownPos.x,
       e.clientY - this.pointerDownPos.y
@@ -662,7 +1063,14 @@ export class ObservatoryEngine {
   }
 
   private handleDoubleClick(e: MouseEvent) {
-    if (this.state.standOnEarthMode) return;
+    if (
+      this.state.standOnEarthMode ||
+      this.memorial.active ||
+      this.earthIntro.phase === 'dot' ||
+      this.earthIntro.phase === 'approach'
+    ) {
+      return;
+    }
     const hits = this.raycastPointer(e);
     if (hits.length === 0) return;
     const bodyId = hits[0].object.userData.bodyId as BodyId | undefined;
@@ -734,14 +1142,14 @@ export class ObservatoryEngine {
 
     const isolated = Boolean(this.state.isolatedEarthMode);
     const dv = this.state.daylightViz;
-    const overlayActive = isolated && Boolean(dv?.daylightOverlay);
+    const overlayActive = isolated && Boolean(dv?.incidenceMap);
 
     // Update Earth GLSL shader Sun direction from TRUE astronomical unit vector!
     const sunDirT = eclipticToThree(solar.sunDirEcliptic);
     const sunDirVec = _v2.set(sunDirT.x, sunDirT.y, sunDirT.z).normalize();
     const cloudOffsetU = ((dateMs / 86400_000) * 0.006) % 1;
     const effectiveCloudOpacity = overlayActive
-      ? Math.min(this.state.layers.cloudOpacity, 0.42)
+      ? Math.min(this.state.layers.cloudOpacity, 0.36)
       : this.state.layers.cloudOpacity;
 
     this.earthRig.surfaceMat.uniforms.uSunDir.value.copy(sunDirVec);
@@ -771,20 +1179,24 @@ export class ObservatoryEngine {
     this.earthRig.atmoMat.uniforms.uSunDir.value.copy(sunDirVec);
     this.earthRig.atmoMesh.visible = this.state.layers.atmosphere;
 
-    // Toggle Earth reference markings & gizmos
-    this.earthRig.equatorGroup.visible = this.state.layers.equator;
-    this.earthRig.tropicsGroup.visible = this.state.layers.tropics;
-    this.earthRig.polarCirclesGroup.visible = this.state.layers.polarCircles;
-    this.earthRig.gridGroup.visible = this.state.layers.latLonGrid;
-    this.earthRig.meridianGroup.visible = this.state.layers.meridians;
-    this.earthRig.equatorialPlane.visible = this.state.layers.equatorialPlane;
-    this.earthRig.axisGroup.visible = this.state.layers.axialTiltGizmo;
-    this.earthRig.normalAndArcGroup.visible = this.state.layers.axialTiltGizmo;
-    this.earthRig.rotationArrowGroup.visible = this.state.layers.rotationArrow;
-    this.earthRig.subsolarPin.visible = this.state.layers.subsolarMarker;
-    this.earthRig.observerPin.visible = Boolean(this.state.showObserverPin);
+    // Toggle Earth reference markings & gizmos (pure planet during intro/memorial except Scene 7 solstice reveal)
+    const introHide = this.earthIntro.hideClutter;
+    const solsticeGuides = this.memorialShowSolsticeGuides;
+    const showRef = !introHide || solsticeGuides;
+    this.earthRig.equatorGroup.visible = showRef && (solsticeGuides || this.state.layers.equator);
+    this.earthRig.tropicsGroup.visible = showRef && (solsticeGuides || this.state.layers.tropics);
+    this.earthRig.polarCirclesGroup.visible = showRef && (solsticeGuides || this.state.layers.polarCircles);
+    this.earthRig.gridGroup.visible = !introHide && this.state.layers.latLonGrid;
+    this.earthRig.meridianGroup.visible = !introHide && this.state.layers.meridians;
+    this.earthRig.equatorialPlane.visible = !introHide && this.state.layers.equatorialPlane;
+    this.earthRig.axisGroup.visible = showRef && (solsticeGuides || this.state.layers.axialTiltGizmo);
+    this.earthRig.normalAndArcGroup.visible = showRef && (solsticeGuides || this.state.layers.axialTiltGizmo);
+    this.earthRig.rotationArrowGroup.visible = !introHide && !isolated && this.state.layers.rotationArrow;
+    this.earthRig.subsolarPin.visible = showRef && (solsticeGuides || this.state.layers.subsolarMarker);
+    this.earthRig.observerPin.visible = !introHide && Boolean(this.state.showObserverPin) && !isolated;
     this.earthRig.updateHighlightedLat(isolated ? (dv?.highlightedLatDeg ?? null) : null);
-    this.earthRig.subsolarLatLine.visible = isolated && Boolean(dv?.subsolarLatLine);
+    this.earthRig.subsolarLatLine.visible =
+      (!introHide && isolated && Boolean(dv?.subsolarLatLine)) || solsticeGuides;
     if (this.earthRig.subsolarLatLine.visible) {
       this.earthRig.updateSubsolarLat(solar.subsolarLatDeg);
     }
@@ -801,12 +1213,62 @@ export class ObservatoryEngine {
     this.earthRig.subsolarPin.position.set(0, 0, 0);
     this.earthRig.subsolarPin.quaternion.setFromUnitVectors(_up, sunDirVec);
 
-    // Orient incoming sunlight parallel-rays helper toward Sun direction
+    // Update WGS84 Surface Normal Vector + Solar Zenith Angle Arc for selected location
+    this.earthRig.surfaceIncidenceGroup.visible = isolated;
+    if (isolated) {
+      const inc = computeSurfaceIncidence(date, this.state.observer, this.state.overrides);
+      this.latestIncidence = inc;
+      const locPt = latLonToSphereLocal(
+        this.state.observer.latDeg,
+        this.state.observer.lonDeg,
+        1.006
+      );
+      _incOrigin
+        .set(locPt.x, locPt.y, locPt.z)
+        .applyAxisAngle(_up, gmstRad)
+        .applyQuaternion(this.earthRig.tiltGroup.quaternion);
+      _incNorm.set(inc.normalWorld.x, inc.normalWorld.y, inc.normalWorld.z);
+      _incSun.set(
+        inc.sunDirFromSurfaceWorld.x,
+        inc.sunDirFromSurfaceWorld.y,
+        inc.sunDirFromSurfaceWorld.z
+      );
+      this.earthRig.updateSurfaceIncidence(_incOrigin, _incNorm, _incSun, inc.directSunlight);
+    } else {
+      this.latestIncidence = null;
+    }
+
+    // Optional unarrowed parallel sunlight rays (no large incoming sunlight arrow!)
     this.earthRig.localEclipticRing.visible = isolated && this.state.layers.eclipticPlane;
-    this.earthRig.sunlightVectorGroup.visible =
-      isolated && (this.state.layers.sunRay || this.state.layers.vectors);
+    this.earthRig.sunlightVectorGroup.visible = isolated && Boolean(dv?.parallelRays);
     if (this.earthRig.sunlightVectorGroup.visible) {
       this.earthRig.sunlightVectorGroup.quaternion.setFromUnitVectors(_up, sunDirVec);
+    }
+
+    // Continuous tracking for Side-On Sunlight View & Sun-Facing View while orbiting the Sun
+    if (isolated && !dv?.comparisonMode && !this.state.standOnEarthMode) {
+      const camMode = dv?.cameraMode ?? 'side-on';
+      if (camMode === 'side-on' || camMode === 'sun-facing') {
+        this.followBody = 'earth';
+        this.lastFollowPos.copy(earthPosNew);
+        const curDist = Math.max(
+          eRadius * 2.2,
+          Math.min(eRadius * 12, this.camera.position.distanceTo(earthPosNew) || eRadius * 4.4)
+        );
+        const sidePerp = new THREE.Vector3(0, 1, 0).cross(sunDirVec).normalize();
+        const desiredPos = earthPosNew.clone();
+        if (camMode === 'side-on') {
+          desiredPos.addScaledVector(sidePerp, curDist * 0.98).add(new THREE.Vector3(0, curDist * 0.11, 0));
+        } else {
+          desiredPos
+            .addScaledVector(sunDirVec, curDist * 0.96)
+            .addScaledVector(sidePerp, curDist * 0.08)
+            .add(new THREE.Vector3(0, curDist * 0.09, 0));
+        }
+        const dampK = this.isSoftwareGl ? 1 : 1 - Math.exp(-7.5 * deltaSec);
+        this.camera.position.lerp(desiredPos, dampK);
+        this.controls.target.lerp(earthPosNew, dampK);
+      }
     }
 
     // Keep the subtle west-to-east equatorial rotation arrow facing the viewer around the tilted polar axis
@@ -827,14 +1289,15 @@ export class ObservatoryEngine {
     const camDistToEarth = this.camera.position.distanceTo(earthPosNew);
     const closeToEarth = camDistToEarth < Math.max(24, eRadius * 14);
 
-    // Hide all Solar System planets, Sun mesh, orbits, and trajectory clutter in isolated Earth mode
-    this.sunRig.root.visible = !isolated;
+    // Hide all Solar System planets, Sun mesh, orbits, and trajectory clutter in isolated Earth mode or Pale Blue Dot intro
+    const hideSolarSystem = isolated || this.earthIntro.hideClutter;
+    this.sunRig.root.visible = !hideSolarSystem;
 
     // 3. Update Moon position (geocentric offset scaled visibly in Exploration/Edu modes)
     const moonRig = this.planetRigs.get('moon');
     if (moonRig) {
-      moonRig.root.visible = !isolated;
-      if (!isolated) {
+      moonRig.root.visible = !hideSolarSystem;
+      if (!hideSolarSystem) {
         const mLen = vecLength(lunar.geocentricPosKm);
         const mDirT = eclipticToThree({
           x: lunar.geocentricPosKm.x / Math.max(1, mLen),
@@ -880,8 +1343,8 @@ export class ObservatoryEngine {
     // 4. Update all other planets
     for (const [id, rig] of this.planetRigs) {
       if (id === 'moon') continue;
-      rig.root.visible = !isolated;
-      if (isolated) continue;
+      rig.root.visible = !hideSolarSystem;
+      if (hideSolarSystem) continue;
       const st = states[id];
       const pt = eclipticToThree(scale.mapPositionAU(st.posAU));
       rig.root.position.set(pt.x, pt.y, pt.z);
@@ -896,15 +1359,15 @@ export class ObservatoryEngine {
     }
 
     // 5. Update minimal orbital paths & optional sunlight/velocity vectors
-    this.eclipticGrid.visible = !isolated && this.state.layers.eclipticPlane;
+    this.eclipticGrid.visible = !hideSolarSystem && this.state.layers.eclipticPlane;
     for (const [id, line] of this.orbitLines) {
       // Close to Earth, keep only Earth's actual orbital path around the Sun
-      line.visible = !isolated && this.state.layers.orbits && (id === 'earth' || !closeToEarth);
+      line.visible = !hideSolarSystem && this.state.layers.orbits && (id === 'earth' || !closeToEarth);
     }
-    this.eventMarkersGroup.visible = !isolated && this.state.layers.orbits && !closeToEarth;
+    this.eventMarkersGroup.visible = !hideSolarSystem && this.state.layers.orbits && !closeToEarth;
 
     const showOrbitalDir =
-      !isolated && (this.state.layers.orbitalDirection || this.state.layers.vectors);
+      !hideSolarSystem && (this.state.layers.orbitalDirection || this.state.layers.vectors);
     this.velocityArrow.visible = showOrbitalDir;
     const velT = eclipticToThree(states.earth.velAUd);
     const vDir = _v3.set(velT.x, velT.y, velT.z);
@@ -924,7 +1387,7 @@ export class ObservatoryEngine {
 
     // Subtle highlighted segment of Earth's actual orbital path strictly ahead of Earth
     const showAhead =
-      !isolated &&
+      !hideSolarSystem &&
       this.state.layers.orbitalDirection &&
       this.state.layers.orbits &&
       this.earthOrbitPts3.length > 4;
@@ -954,7 +1417,7 @@ export class ObservatoryEngine {
       this.orbitalAheadLine.geometry = new THREE.BufferGeometry().setFromPoints(aheadPts);
     }
 
-    const showSunRay = !isolated && (this.state.layers.sunRay || this.state.layers.vectors);
+    const showSunRay = !hideSolarSystem && (this.state.layers.sunRay || this.state.layers.vectors);
     this.sunToEarthLine.visible = showSunRay;
     if (showSunRay) {
       // Terminate ray cleanly at the tip of the subsolar zenith tick so it never pierces Earth
@@ -969,8 +1432,204 @@ export class ObservatoryEngine {
       this.sunToEarthLine.computeLineDistances();
     }
 
-    // 6. Smooth camera transitions
-    if (this.camTransition.active && !this.state.standOnEarthMode) {
+    // 6. Memorial sequence, December Solstice sweep, Pale Blue Dot intro, OR smooth camera transitions
+    const nowPerf = performance.now();
+    const timeSec = nowPerf * 0.001;
+
+    // Optional deep-space ambient particles stay strictly off during the memorial unless user toggles them on
+    const targetParticleOpacity = this.memorialParticlesEnabled ? 0.22 : 0.0;
+    if (this.memorial.active) {
+      const step = this.memorial.step(earthPosNew, nowPerf);
+
+      // Reveal solstice geometry immediately & strictly during Scene 7
+      if (this.memorialShowSolsticeGuides !== step.showSolsticeGuides) {
+        this.memorialShowSolsticeGuides = step.showSolsticeGuides;
+        const sg = step.showSolsticeGuides;
+        this.earthRig.equatorGroup.visible = sg;
+        this.earthRig.tropicsGroup.visible = sg;
+        this.earthRig.polarCirclesGroup.visible = sg;
+        this.earthRig.axisGroup.visible = sg;
+        this.earthRig.normalAndArcGroup.visible = sg;
+        this.earthRig.subsolarPin.visible = sg;
+        this.earthRig.subsolarLatLine.visible = sg;
+        if (sg) {
+          this.earthRig.updateSubsolarLat(solar.subsolarLatDeg);
+        }
+      }
+
+      // Apply temporary cinematic drift offset to Earth ONLY (never modifies astronomical orbit/time!)
+      this.earthRig.root.position.copy(earthPosNew).add(step.earthDriftOffset);
+
+      if (Math.abs(step.cameraNear - this.camera.near) > 1e-6 || Math.abs(step.cameraFar - this.camera.far) > 1) {
+        this.camera.near = step.cameraNear;
+        this.camera.far = step.cameraFar;
+        this.camera.updateProjectionMatrix();
+      }
+
+      this.camera.position.copy(step.cameraPos);
+      this.controls.target.copy(step.cameraLookAt);
+      this.camera.lookAt(step.cameraLookAt);
+      this.camera.updateMatrixWorld();
+
+      // Project Earth's visual center & apparent screen-space radius for scene-aware typography composition
+      _v4.copy(this.earthRig.root.position).project(this.camera);
+      const distToEarthVis = Math.max(0.01, this.camera.position.distanceTo(this.earthRig.root.position));
+      const halfTanY = Math.tan(this.camera.fov * DEG2RAD * 0.5);
+      const appRadFrac = Math.min(0.45, Math.max(0.002, (eRadius / (distToEarthVis * halfTanY)) * 0.5));
+      step.snapshot.earthScreenX = _v4.z >= -1 && _v4.z <= 1 ? _v4.x * 0.5 + 0.5 : 0.5;
+      step.snapshot.earthScreenY = _v4.z >= -1 && _v4.z <= 1 ? -_v4.y * 0.5 + 0.5 : 0.5;
+      step.snapshot.earthScreenRadiusFrac = appRadFrac;
+
+      this.sceneBgColor.lerpColors(this.introBgNormal, this.memorialVoidBg, step.bgDarkness);
+      if (this.starFieldMat) this.starFieldMat.opacity = step.starOpacity;
+
+      if (step.stageChanged) {
+        this.callbacks.onMemorialStageChange?.(step.stage);
+      }
+
+      if (step.finished) {
+        this.memorialShowSolsticeGuides = false;
+        this.earthRig.root.position.copy(earthPosNew);
+        this.restoreIntroVisuals();
+        this.controls.target.copy(earthPosNew);
+        this.camera.position.copy(step.cameraPos);
+        this.camera.lookAt(earthPosNew);
+        this.controls.update();
+
+        this.earthIntro.phase = 'orbit';
+        this.earthIntro.orbitStartTimeMs = nowPerf;
+        this.earthIntro.orbitAngle = step.orbitAngle;
+        this.earthIntro.orbitHorizR = step.orbitHorizR;
+        this.earthIntro.orbitElevY = step.orbitElevY;
+        this.callbacks.onEarthIntroPhaseChange?.('orbit');
+      }
+    }
+
+    const pLerp = 1 - Math.exp(-2.0 * deltaSec);
+    this.memorialParticlesOpacity += (targetParticleOpacity - this.memorialParticlesOpacity) * pLerp;
+    this.memorialParticles.setTime(timeSec);
+    this.memorialParticles.setOpacity(this.memorialParticlesOpacity);
+
+    if (this.memorial.active) {
+      // Handled above for the current frame
+    } else if (this.solsticeSweep.active && !this.state.standOnEarthMode) {
+      // December Solstice dark-side -> terminator -> sunlit-side cinematic illumination sweep
+      const elapsedSec = (nowPerf - this.solsticeSweep.startTimeMs) / 1000;
+      const u = Math.max(0, Math.min(1, elapsedSec / this.solsticeSweep.durationSec));
+      const ease = u * u * (3 - 2 * u);
+      let dAng = this.solsticeSweep.endAngle - this.solsticeSweep.startAngle;
+      while (dAng > Math.PI) dAng -= Math.PI * 2;
+      while (dAng < -Math.PI) dAng += Math.PI * 2;
+      const az = this.solsticeSweep.startAngle + dAng * ease;
+      this.camera.position.set(
+        earthPosNew.x + Math.cos(az) * this.solsticeSweep.dist,
+        earthPosNew.y + this.solsticeSweep.elevY,
+        earthPosNew.z + Math.sin(az) * this.solsticeSweep.dist
+      );
+      this.controls.target.copy(earthPosNew);
+      this.camera.lookAt(earthPosNew);
+      if (u >= 1) {
+        this.solsticeSweep.active = false;
+        this.earthIntro.phase = 'orbit';
+        this.earthIntro.orbitStartTimeMs = nowPerf;
+        this.earthIntro.orbitAngle = az;
+        this.earthIntro.orbitHorizR = this.solsticeSweep.dist;
+        this.earthIntro.orbitElevY = this.solsticeSweep.elevY;
+        this.callbacks.onEarthIntroPhaseChange?.('orbit');
+      }
+    } else if (this.earthIntro.phase === 'dot' || this.earthIntro.phase === 'approach') {
+      const elapsedSec = (nowPerf - this.earthIntro.startTimeMs) / 1000;
+      const { holdSec, approachSec, startDist, endDist, startAz, endAz, startElevYNorm, endElevYNorm } =
+        this.earthIntro;
+
+      // Shortest signed angle difference between startAz and endAz
+      let dAz = endAz - startAz;
+      while (dAz > Math.PI) dAz -= Math.PI * 2;
+      while (dAz < -Math.PI) dAz += Math.PI * 2;
+
+      const dHoldEnd = startDist * 0.96;
+
+      if (elapsedSec < holdSec) {
+        // Shot 1: Pale Blue Dot brief serene hold with micro-drift
+        const uHold = Math.max(0, Math.min(1, elapsedSec / holdSec));
+        const d = startDist * (1 - 0.04 * uHold);
+        const az = startAz + dAz * (0.015 * uHold);
+        const ey = startElevYNorm;
+        const hR = Math.sqrt(Math.max(0, 1 - ey * ey));
+        _v4.set(Math.cos(az) * hR, ey, Math.sin(az) * hR);
+        this.camera.position.copy(earthPosNew).addScaledVector(_v4, d);
+        this.controls.target.copy(earthPosNew);
+        this.camera.lookAt(earthPosNew);
+        this.sceneBgColor.copy(this.introBgDeep);
+        if (this.starFieldMat) this.starFieldMat.opacity = 0.38;
+      } else if (elapsedSec < holdSec + approachSec) {
+        if (this.earthIntro.phase !== 'approach') {
+          this.earthIntro.phase = 'approach';
+          this.callbacks.onEarthIntroPhaseChange?.('approach');
+        }
+        // Shot 2: ~5s continuous eased logarithmic-distance approach
+        const u = Math.max(0, Math.min(1, (elapsedSec - holdSec) / approachSec));
+        const cubic = u < 0.5 ? 4 * u * u * u : 1 - Math.pow(-2 * u + 2, 3) / 2;
+        const quint = u < 0.5 ? 16 * Math.pow(u, 5) : 1 - Math.pow(-2 * u + 2, 5) / 2;
+        const e = 0.55 * cubic + 0.45 * quint;
+
+        const d = dHoldEnd * Math.pow(endDist / dHoldEnd, e);
+        const az = startAz + dAz * (0.015 + 0.985 * e);
+        const ey = startElevYNorm + (endElevYNorm - startElevYNorm) * e;
+        const hR = Math.sqrt(Math.max(0, 1 - ey * ey));
+        _v4.set(Math.cos(az) * hR, ey, Math.sin(az) * hR);
+
+        // Adapt camera near clipping plane smoothly along vast distance range
+        const desiredNear = Math.max(0.0005, Math.min(2.0, d * 0.004));
+        if (Math.abs(desiredNear - this.earthIntro.lastNear) / this.earthIntro.lastNear > 0.1) {
+          this.camera.near = desiredNear;
+          this.camera.updateProjectionMatrix();
+          this.earthIntro.lastNear = desiredNear;
+        }
+
+        // Smoothly lift deep black void and stars back toward normal space luminance
+        const bgBlend = Math.max(0, Math.min(1, (u - 0.3) / 0.7));
+        this.sceneBgColor.lerpColors(this.introBgDeep, this.introBgNormal, bgBlend);
+        if (this.starFieldMat) {
+          this.starFieldMat.opacity = 0.38 + (0.92 - 0.38) * bgBlend;
+        }
+
+        this.camera.position.copy(earthPosNew).addScaledVector(_v4, d);
+        this.controls.target.copy(earthPosNew);
+        this.camera.lookAt(earthPosNew);
+      } else {
+        // Seamless arrival at exact Earth Explorer default framing -> Shot 3 gentle orbit
+        const hR = Math.sqrt(Math.max(0, 1 - endElevYNorm * endElevYNorm));
+        _v4.set(Math.cos(endAz) * hR, endElevYNorm, Math.sin(endAz) * hR);
+        _v5.copy(earthPosNew).addScaledVector(_v4, endDist);
+        this.restoreIntroVisuals();
+        this.camera.position.copy(_v5);
+        this.controls.target.copy(earthPosNew);
+        this.camera.lookAt(earthPosNew);
+        this.controls.update();
+
+        this.earthIntro.phase = 'orbit';
+        this.earthIntro.orbitStartTimeMs = nowPerf;
+        this.earthIntro.orbitAngle = endAz;
+        this.earthIntro.orbitHorizR = hR * endDist;
+        this.earthIntro.orbitElevY = endElevYNorm * endDist;
+        this.callbacks.onEarthIntroPhaseChange?.('orbit');
+      }
+    } else if (this.earthIntro.phase === 'orbit' && !this.state.standOnEarthMode) {
+      // Shot 3: Slow, graceful post-intro camera orbit independent of Earth's rotation
+      const orbitElapsed = Math.max(0, (nowPerf - this.earthIntro.orbitStartTimeMs) / 1000);
+      const tRamp = Math.min(1, orbitElapsed / 1.4);
+      const rampFactor = tRamp * tRamp * (3 - 2 * tRamp);
+      this.earthIntro.orbitAngle += this.earthIntro.orbitAngleSpeed * rampFactor * deltaSec;
+      const az = this.earthIntro.orbitAngle;
+      this.camera.position.set(
+        earthPosNew.x + Math.cos(az) * this.earthIntro.orbitHorizR,
+        earthPosNew.y + this.earthIntro.orbitElevY,
+        earthPosNew.z + Math.sin(az) * this.earthIntro.orbitHorizR
+      );
+      this.controls.target.copy(earthPosNew);
+      this.camera.lookAt(earthPosNew);
+    } else if (this.camTransition.active && !this.state.standOnEarthMode) {
       const k = 1 - Math.exp(-5.0 * deltaSec);
       this.camera.position.lerp(this.camTransition.targetPos, k);
       this.controls.target.lerp(this.camTransition.targetLook, k);
@@ -1008,7 +1667,13 @@ export class ObservatoryEngine {
     earthPos: THREE.Vector3,
     eRadius: number
   ) {
-    if (this.state.standOnEarthMode) {
+    const isolated = Boolean(this.state.isolatedEarthMode);
+    const dv = this.state.daylightViz;
+    if (
+      this.state.standOnEarthMode ||
+      this.earthIntro.hideClutter ||
+      (isolated && dv?.comparisonMode)
+    ) {
       this.callbacks.onLabelsUpdate([]);
       return;
     }
@@ -1071,9 +1736,6 @@ export class ObservatoryEngine {
       return;
     }
 
-    const isolated = Boolean(this.state.isolatedEarthMode);
-    const dv = this.state.daylightViz;
-
     // Body labels (hide Solar System clutter when isolated Earth mode or zoomed close to Earth)
     if (!isolated) {
       project(this.sunRig.root.position, 'sun', 'Sun', '#fbbf24');
@@ -1098,9 +1760,23 @@ export class ObservatoryEngine {
           }
         }
       }
-    } else if (this.state.layers.sunRay || this.state.layers.vectors) {
-      const sunTipWorld = earthPos.clone().addScaledVector(sunDirVec, eRadius * 2.25);
-      project(sunTipWorld, 'sunlight-dir', 'SUNLIGHT', '#fbbf24', 'Incoming parallel rays');
+    } else if (this.latestIncidence) {
+      // Label SURFACE NORMAL & SOLAR ZENITH ANGLE cleanly in Daylight Visualization mode
+      const normalTipWorld = this.earthRig.normalTipScaleLocal.clone();
+      this.earthRig.scaleGroup.localToWorld(normalTipWorld);
+      project(normalTipWorld, 'surface-normal', 'SURFACE NORMAL', '#7dd3fc', undefined, 'normal');
+
+      const arcMidWorld = this.earthRig.zenithArcMidScaleLocal.clone();
+      this.earthRig.scaleGroup.localToWorld(arcMidWorld);
+      const angleLabel = `${this.latestIncidence.solarZenithAngleDeg.toFixed(1)}°`;
+      project(
+        arcMidWorld,
+        'solar-zenith-angle',
+        'SOLAR ZENITH ANGLE',
+        this.latestIncidence.directSunlight ? '#fbbf24' : '#fb7185',
+        angleLabel,
+        'angle'
+      );
     }
 
     // Five essential reference circle labels on front hemisphere when viewing Earth
@@ -1224,7 +1900,7 @@ export class ObservatoryEngine {
         project(sPolePos, 'south-pole', 'SOUTH POLE', '#cbd5e1');
       }
 
-      if (this.state.layers.rotationArrow) {
+      if (!isolated && this.state.layers.rotationArrow) {
         const rotTipWorld = this.earthRig.rotationArrowTipLocal.clone();
         this.earthRig.rotationArrowGroup.localToWorld(rotTipWorld);
         project(rotTipWorld, 'earth-rotation', 'EARTH ROTATION', '#7dd3fc', 'W → E');
@@ -1302,6 +1978,131 @@ export class ObservatoryEngine {
     this.frameId = window.setTimeout(poll, 8);
   }
 
+  private renderComparisonFourUp(dateMs: number) {
+    const w = this.container.clientWidth || window.innerWidth;
+    const h = this.container.clientHeight || window.innerHeight;
+    if (w < 4 || h < 4) return;
+
+    const year = new Date(dateMs).getUTCFullYear();
+    const events = getAnnualEvents(year).filter((e) => e.type === 'solstice' || e.type === 'equinox');
+    const dec = events.find((e) => e.id.startsWith('dec-'));
+    const mar = events.find((e) => e.id.startsWith('mar-'));
+    const jun = events.find((e) => e.id.startsWith('jun-'));
+    const sep = events.find((e) => e.id.startsWith('sep-'));
+    const ordered = [dec, mar, jun, sep].filter((e): e is NonNullable<typeof e> => Boolean(e));
+    if (ordered.length < 4) {
+      this.renderer.render(this.scene, this.camera);
+      return;
+    }
+
+    const halfW = Math.floor(w / 2);
+    const halfH = Math.floor(h / 2);
+    const quadRects: Array<[number, number, number, number]> = [
+      [0, halfH, halfW, h - halfH], // Top-Left: Dec Solstice
+      [halfW, halfH, w - halfW, h - halfH], // Top-Right: Mar Equinox
+      [0, 0, halfW, halfH], // Bottom-Left: Jun Solstice
+      [halfW, 0, w - halfW, halfH], // Bottom-Right: Sep Equinox
+    ];
+
+    const savedPos = this.camera.position.clone();
+    const savedTarget = this.controls.target.clone();
+    const savedAspect = this.camera.aspect;
+    const savedFov = this.camera.fov;
+    const savedEarthPos = this.earthRig.root.position.clone();
+
+    const ySign = this.state.observer.latDeg < 0 ? -1 : 1;
+    // Preserve ONE identical inertial camera viewing direction & scale across all 4 quadrants!
+    const offset = savedPos.clone().sub(savedTarget);
+    const dist = Math.max(1e-3, offset.length());
+    const eR = getScaleProfile(this.state.scaleMode).getBodyRadius('earth');
+    if (dist < eR * 1.5 || dist > eR * 25) {
+      offset.set(eR * 2.5, ySign * eR * 3.1, eR * 2.1);
+    }
+
+    this.renderer.setScissorTest(true);
+    const quadAspect = Math.max(0.4, halfW / Math.max(1, halfH));
+    this.camera.aspect = quadAspect;
+    this.camera.fov = quadAspect < 1 ? Math.min(58, 44 + (1 - quadAspect) * 24) : 44;
+    this.camera.updateProjectionMatrix();
+    this.earthRig.root.position.set(0, 0, 0);
+    this.camera.position.copy(offset);
+    this.camera.lookAt(0, 0, 0);
+
+    for (let i = 0; i < 4; i++) {
+      // Evaluate each seasonal comparison at equivalent Local Solar Noon for the selected point
+      const evDate = snapDateToLocalSolarTime(
+        ordered[i].date,
+        this.state.observer.lonDeg,
+        12,
+        this.state.overrides
+      );
+      const orient = computeEarthOrientation(
+        evDate,
+        this.state.overrides.axialTiltDeg,
+        this.state.overrides.exaggeratePrecession
+      );
+      const solar = computeSolarIllumination(evDate, this.state.overrides);
+      const inc = computeSurfaceIncidence(evDate, this.state.observer, this.state.overrides);
+      const ncpT = eclipticToThree(orient.ncpEcliptic);
+      _v3.set(ncpT.x, ncpT.y, ncpT.z).normalize();
+      _q1.setFromUnitVectors(_up, _v3);
+      this.earthRig.tiltGroup.quaternion.copy(_q1);
+      this.earthRig.spinGroup.rotation.y = inc.gmstRad;
+
+      const sunDirT = eclipticToThree(solar.sunDirEcliptic);
+      const sunDirVec = _v2.set(sunDirT.x, sunDirT.y, sunDirT.z).normalize();
+      this.earthRig.surfaceMat.uniforms.uSunDir.value.copy(sunDirVec);
+      this.earthRig.surfaceMat.uniforms.uSolarDecRad.value = solar.solarDeclinationDeg * DEG2RAD;
+      this.earthRig.cloudMat.uniforms.uSunDir.value.copy(sunDirVec);
+      this.earthRig.innerHazeMat.uniforms.uSunDir.value.copy(sunDirVec);
+      this.earthRig.atmoMat.uniforms.uSunDir.value.copy(sunDirVec);
+      this.earthRig.subsolarPin.quaternion.setFromUnitVectors(_up, sunDirVec);
+      if (this.earthRig.subsolarLatLine.visible) {
+        this.earthRig.updateSubsolarLat(solar.subsolarLatDeg);
+      }
+      if (this.earthRig.sunlightVectorGroup.visible) {
+        this.earthRig.sunlightVectorGroup.quaternion.setFromUnitVectors(_up, sunDirVec);
+      }
+      const effectiveTilt =
+        this.state.overrides.axialTiltDeg !== null
+          ? this.state.overrides.axialTiltDeg
+          : orient.trueObliquityDeg;
+      this.earthRig.updateTiltArc(effectiveTilt, _v3);
+
+      // Update Surface Normal & Solar Zenith Angle arc on each of the 4 seasonal globes
+      const locPt = latLonToSphereLocal(
+        this.state.observer.latDeg,
+        this.state.observer.lonDeg,
+        1.006
+      );
+      _incOrigin
+        .set(locPt.x, locPt.y, locPt.z)
+        .applyAxisAngle(_up, inc.gmstRad)
+        .applyQuaternion(this.earthRig.tiltGroup.quaternion);
+      _incNorm.set(inc.normalWorld.x, inc.normalWorld.y, inc.normalWorld.z);
+      _incSun.set(
+        inc.sunDirFromSurfaceWorld.x,
+        inc.sunDirFromSurfaceWorld.y,
+        inc.sunDirFromSurfaceWorld.z
+      );
+      this.earthRig.updateSurfaceIncidence(_incOrigin, _incNorm, _incSun, inc.directSunlight);
+
+      const [vx, vy, vw, vh] = quadRects[i];
+      this.renderer.setViewport(vx, vy, vw, vh);
+      this.renderer.setScissor(vx, vy, vw, vh);
+      this.renderer.render(this.scene, this.camera);
+    }
+
+    this.renderer.setScissorTest(false);
+    this.renderer.setViewport(0, 0, w, h);
+    this.earthRig.root.position.copy(savedEarthPos);
+    this.camera.position.copy(savedPos);
+    this.controls.target.copy(savedTarget);
+    this.camera.aspect = savedAspect;
+    this.camera.fov = savedFov;
+    this.camera.updateProjectionMatrix();
+  }
+
   private startLoop() {
     const tick = () => {
       if (this.disposed) return;
@@ -1309,14 +2110,26 @@ export class ObservatoryEngine {
       const deltaSec = Math.min(0.1, (now - this.lastRenderTimeMs) / 1000);
       this.lastRenderTimeMs = now;
 
+      const curDateMs = this.simTimeProvider();
       this.rebuildOrbitsAndEvents(false);
-      this.syncSimulationToScene(this.simTimeProvider(), deltaSec);
+      this.syncSimulationToScene(curDateMs, deltaSec);
 
       if (this.state.standOnEarthMode) {
         this.skyControls.update();
         this.renderer.render(this.skyDome.scene, this.skyCamera);
-      } else {
+      } else if (this.state.isolatedEarthMode && this.state.daylightViz?.comparisonMode) {
         this.controls.update();
+        this.renderComparisonFourUp(curDateMs);
+      } else {
+        // Bypass OrbitControls during Shot 1/2 and memorial choreography so extreme distances aren't clamped
+        if (
+          !this.memorial.active &&
+          !this.solsticeSweep.active &&
+          this.earthIntro.phase !== 'dot' &&
+          this.earthIntro.phase !== 'approach'
+        ) {
+          this.controls.update();
+        }
         this.renderer.render(this.scene, this.camera);
       }
 
@@ -1346,6 +2159,7 @@ export class ObservatoryEngine {
     this.controls.dispose();
     this.skyControls.dispose();
     this.skyDome.dispose();
+    this.memorialParticles.dispose();
 
     this.scene.traverse((obj) => {
       if ((obj as THREE.Mesh).geometry) (obj as THREE.Mesh).geometry.dispose();

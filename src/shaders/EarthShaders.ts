@@ -211,18 +211,18 @@ export function createEarthSurfaceMaterial(textures: {
           cloudShadow = 1.0 - sDensity * uCloudOpacity * 0.34 * smoothstep(-0.02, 0.25, macroNdl);
         }
 
-        // Direct sunlight irradiance with smooth physical terminator wrap
-        float direct = max(0.0, mix(macroNdl, microNdl, 0.65));
-        float dayMask = smoothstep(-0.10, 0.14, macroNdl);
+        // Direct sunlight irradiance strictly proportional to cos(theta) = max(0, n · s)
+        float direct = max(0.0, mix(macroNdl, microNdl, 0.55));
+        float dayMask = smoothstep(-0.08, 0.12, macroNdl);
 
         // Warm low-angle sunlight tint near the terminator (solar extinction)
         vec3 sunColor = mix(
-          vec3(1.0, 0.62, 0.36),
-          vec3(1.0, 0.98, 0.94),
-          smoothstep(-0.02, 0.32, macroNdl)
+          vec3(1.0, 0.60, 0.34),
+          vec3(1.0, 0.98, 0.95),
+          smoothstep(-0.01, 0.34, macroNdl)
         );
 
-        vec3 dayLit = albedo * sunColor * (1.68 * direct * cloudShadow + 0.015);
+        vec3 dayLit = albedo * sunColor * (1.52 * direct * cloudShadow + 0.014);
 
         // Physically calibrated calm-ocean Fresnel specular sun-glint
         float ndv = max(0.0, dot(geomN, V));
@@ -272,13 +272,35 @@ export function createEarthSurfaceMaterial(textures: {
           colorLinear += vec3(0.98, 0.66, 0.20) * termLine * 0.28;
         }
 
-        // Translucent Daylight Distribution Overlay (preserves Blue Marble geography underneath)
+        // SOLAR INCIDENCE ANGLE MAP: transparent overlay strictly derived from cos(theta) = max(0, n · s)
         if (uShowDaylightOverlay > 0.5) {
-          float sunlitRegion = smoothstep(-0.025, 0.035, macroNdl);
-          float darkRegion = 1.0 - sunlitRegion;
-          // Warm golden-sky solar tint on sunlit face + readable deep cobalt night-geography lift
-          colorLinear += vec3(0.085, 0.068, 0.018) * sunlitRegion;
-          colorLinear += (albedo * 0.055 + vec3(0.010, 0.026, 0.068)) * darkRegion;
+          float cosTheta = clamp(macroNdl, 0.0, 1.0);
+          // Multi-stop scientific incidence ramp:
+          //   0.0 (90° grazing)  -> deep azure-cyan
+          //   0.5 (60° oblique)  -> warm coral-amber
+          //   1.0 (0° normal)    -> bright solar gold
+          vec3 lowInc  = vec3(0.10, 0.44, 0.88);
+          vec3 midInc  = vec3(0.92, 0.45, 0.14);
+          vec3 highInc = vec3(1.00, 0.86, 0.22);
+          vec3 incColor = cosTheta < 0.5
+            ? mix(lowInc, midInc, cosTheta * 2.0)
+            : mix(midInc, highInc, (cosTheta - 0.5) * 2.0);
+
+          float sunlitMask = smoothstep(0.0, 0.025, macroNdl);
+          // Keep continents, oceans, and polar ice recognizable underneath
+          float geoLuma = clamp(dot(albedo, vec3(0.3, 0.55, 0.15)) * 1.4, 0.25, 1.0);
+          vec3 overlayDay = incColor * (0.45 + 0.55 * geoLuma);
+          colorLinear = mix(colorLinear, overlayDay, sunlitMask * 0.48);
+
+          // Lift night hemisphere slightly so dark landmasses stay readable
+          float darkMask = 1.0 - sunlitMask;
+          colorLinear += (albedo * 0.06 + vec3(0.010, 0.025, 0.065)) * darkMask;
+
+          // Subtle iso-incidence contours at theta = 30° (cos=0.866) and 60° (cos=0.50)
+          float iso30 = exp(-pow((macroNdl - 0.8660) / 0.008, 2.0));
+          float iso60 = exp(-pow((macroNdl - 0.5000) / 0.008, 2.0));
+          colorLinear += vec3(1.0, 0.94, 0.65) * iso30 * 0.26;
+          colorLinear += vec3(0.75, 0.88, 1.0) * iso60 * 0.20;
         }
 
         // Physical Civil (-6°), Nautical (-12°), and Astronomical (-18°) Twilight Zones

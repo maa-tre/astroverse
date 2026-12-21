@@ -1,6 +1,7 @@
 import { ArrowLeft, Info, MapPin, SlidersHorizontal } from 'lucide-react';
 import type { AppSection, ObserverLocation } from '../app/types';
 import { formatLocalTime12, resolveTimeZone } from '../utils/timeZone';
+import { MEMORIAL_DEDICATION } from '../memorial/memorialTypes';
 
 interface TopHeaderProps {
   section: AppSection;
@@ -167,6 +168,11 @@ export function TopHeader({
             </button>
           )}
         </div>
+      </div>
+      <div className="h-[19px] px-3 bg-[#04070d] border-t border-slate-800/50 flex items-center justify-center">
+        <span className="text-[9.5px] sm:text-[10px] font-light tracking-[0.12em] text-slate-400/90 truncate">
+          {MEMORIAL_DEDICATION.footerLabel}
+        </span>
       </div>
     </header>
   );

@@ -209,6 +209,16 @@ export interface EarthRig {
   subsolarLatLine: THREE.Line;
   localEclipticRing: THREE.Group;
   sunlightVectorGroup: THREE.Group;
+  surfaceIncidenceGroup: THREE.Group;
+  normalTipScaleLocal: THREE.Vector3;
+  zenithArcMidScaleLocal: THREE.Vector3;
+  surfaceOriginScaleLocal: THREE.Vector3;
+  updateSurfaceIncidence: (
+    surfaceOriginScale: THREE.Vector3,
+    normalDir: THREE.Vector3,
+    sunDirFromSurface: THREE.Vector3,
+    directSunlight: boolean
+  ) => void;
   updateTiltArc: (obliquityDeg: number, ncpThree: THREE.Vector3) => void;
   updateReferenceCircles: (obliquityDeg: number) => void;
   updateHighlightedLat: (latDeg: number | null) => void;
@@ -479,7 +489,7 @@ export function createEarthRig(quality: QualityLevel, maxAniso: number): EarthRi
   );
   zenithRay.renderOrder = 5;
 
-  subsolarPin.add(subsolarCore, subsolarRing, zenithRay);
+  subsolarPin.add(subsolarCore, subsolarRing);
   scaleGroup.add(subsolarPin);
 
   const eclipseRayGroup = new THREE.Group();
@@ -523,44 +533,292 @@ export function createEarthRig(quality: QualityLevel, maxAniso: number): EarthRi
   localEclipticRing.visible = false;
   scaleGroup.add(localEclipticRing);
 
-  // Parallel incoming sunlight rays pointing FROM Sun direction TOWARD Earth (-Y when aligned to sunDirVec)
+  // Subtle unarrowed parallel incoming sunlight rays (no arrowheads anywhere in scene)
   const sunlightVectorGroup = new THREE.Group();
-  const rayOffsets = [
-    new THREE.Vector3(0, 0, 0),
-    new THREE.Vector3(0.48, 0, 0),
-    new THREE.Vector3(-0.48, 0, 0),
+  const raySpecs: Array<{ x: number; z: number; primary?: boolean }> = [
+    { x: 0, z: 0, primary: true },
+    { x: 0.45, z: 0 },
+    { x: -0.45, z: 0 },
+    { x: 0, z: 0.45 },
+    { x: 0, z: -0.45 },
+    { x: 0.80, z: 0 },
+    { x: -0.80, z: 0 },
+    { x: 0, z: 0.80 },
+    { x: 0, z: -0.80 },
+    { x: 0.56, z: 0.56 },
+    { x: -0.56, z: 0.56 },
+    { x: 0.56, z: -0.56 },
+    { x: -0.56, z: -0.56 },
   ];
-  for (let idx = 0; idx < rayOffsets.length; idx++) {
-    const off = rayOffsets[idx];
-    const startY = idx === 0 ? 2.18 : 1.98;
-    const endY = idx === 0 ? 1.24 : 1.18;
+
+  const shaftMatPrimary = new THREE.LineBasicMaterial({
+    color: 0xfde047,
+    transparent: true,
+    opacity: 0.42,
+    depthWrite: false,
+  });
+  const shaftMatSecondary = new THREE.LineBasicMaterial({
+    color: 0xfbbf24,
+    transparent: true,
+    opacity: 0.24,
+    depthWrite: false,
+  });
+
+  for (const spec of raySpecs) {
+    const rSq = spec.x * spec.x + spec.z * spec.z;
+    const hitY = Math.sqrt(Math.max(0.02, 1.012 * 1.012 - rSq));
+    const startY = spec.primary ? 2.35 : 2.22;
+
     const shaft = new THREE.Line(
       new THREE.BufferGeometry().setFromPoints([
-        new THREE.Vector3(off.x, startY, off.z),
-        new THREE.Vector3(off.x, endY + 0.06, off.z),
+        new THREE.Vector3(spec.x, startY, spec.z),
+        new THREE.Vector3(spec.x, hitY, spec.z),
       ]),
-      new THREE.LineBasicMaterial({
-        color: 0xfbbf24,
-        transparent: true,
-        opacity: idx === 0 ? 0.85 : 0.48,
-        depthWrite: false,
-      })
+      spec.primary ? shaftMatPrimary : shaftMatSecondary
     );
-    const tip = new THREE.Mesh(
-      new THREE.ConeGeometry(idx === 0 ? 0.038 : 0.028, idx === 0 ? 0.11 : 0.085, 14),
-      new THREE.MeshBasicMaterial({
-        color: 0xfde68a,
-        transparent: true,
-        opacity: idx === 0 ? 0.92 : 0.65,
-        depthWrite: false,
-      })
-    );
-    tip.rotation.z = Math.PI; // points toward -Y (into Earth)
-    tip.position.set(off.x, endY, off.z);
-    sunlightVectorGroup.add(shaft, tip);
+    shaft.renderOrder = 4;
+    sunlightVectorGroup.add(shaft);
   }
   sunlightVectorGroup.visible = false;
   scaleGroup.add(sunlightVectorGroup);
+
+  // Surface Normal Vector + Local Tangent Plane Ring + Solar Zenith Angle Arc (inside scaleGroup)
+  const surfaceIncidenceGroup = new THREE.Group();
+
+  const surfaceMarkerDot = new THREE.Mesh(
+    new THREE.SphereGeometry(0.021, 16, 16),
+    new THREE.MeshBasicMaterial({ color: 0x38bdf8, depthWrite: false })
+  );
+  surfaceMarkerDot.renderOrder = 7;
+
+  const tangentRingGeo = new THREE.RingGeometry(0.115, 0.130, 48);
+  tangentRingGeo.rotateX(-Math.PI / 2);
+  const tangentRingMat = new THREE.MeshBasicMaterial({
+    color: 0x7dd3fc,
+    side: THREE.DoubleSide,
+    transparent: true,
+    opacity: 0.72,
+    depthWrite: false,
+  });
+  const tangentRingMesh = new THREE.Mesh(tangentRingGeo, tangentRingMat);
+  tangentRingMesh.renderOrder = 6;
+
+  const tangentDiscGeo = new THREE.CircleGeometry(0.115, 48);
+  tangentDiscGeo.rotateX(-Math.PI / 2);
+  const tangentDiscMesh = new THREE.Mesh(
+    tangentDiscGeo,
+    new THREE.MeshBasicMaterial({
+      color: 0x38bdf8,
+      side: THREE.DoubleSide,
+      transparent: true,
+      opacity: 0.14,
+      depthWrite: false,
+    })
+  );
+  tangentDiscMesh.renderOrder = 6;
+
+  // Outward WGS84 Surface Normal line + small outer arrowhead
+  const normalLineMat = new THREE.LineBasicMaterial({
+    color: 0x38bdf8,
+    transparent: true,
+    opacity: 0.98,
+    depthWrite: false,
+  });
+  const normalLine = new THREE.Line(
+    new THREE.BufferGeometry().setFromPoints([
+      new THREE.Vector3(0, 0, 0),
+      new THREE.Vector3(0, 0.48, 0),
+    ]),
+    normalLineMat
+  );
+  normalLine.renderOrder = 7;
+
+  const normalArrowCone = new THREE.Mesh(
+    new THREE.ConeGeometry(0.024, 0.072, 16),
+    new THREE.MeshBasicMaterial({ color: 0x7dd3fc, depthWrite: false })
+  );
+  normalArrowCone.renderOrder = 7;
+
+  // Unarrowed line from selected surface point toward the Sun
+  const surfaceSunRayMat = new THREE.LineBasicMaterial({
+    color: 0xfde047,
+    transparent: true,
+    opacity: 0.92,
+    depthWrite: false,
+  });
+  const surfaceSunRayLine = new THREE.Line(
+    new THREE.BufferGeometry().setFromPoints([
+      new THREE.Vector3(0, 0, 0),
+      new THREE.Vector3(0, 0.48, 0),
+    ]),
+    surfaceSunRayMat
+  );
+  surfaceSunRayLine.renderOrder = 7;
+
+  // Curved arc + translucent wedge representing SOLAR ZENITH ANGLE θ_z between n and s
+  const zenithArcMat = new THREE.LineBasicMaterial({
+    color: 0xfbbf24,
+    transparent: true,
+    opacity: 0.96,
+    depthWrite: false,
+  });
+  const zenithArcLine = new THREE.Line(new THREE.BufferGeometry(), zenithArcMat);
+  zenithArcLine.renderOrder = 7;
+
+  const zenithWedgeMat = new THREE.MeshBasicMaterial({
+    color: 0xf59e0b,
+    side: THREE.DoubleSide,
+    transparent: true,
+    opacity: 0.26,
+    depthWrite: false,
+  });
+  const zenithWedgeMesh = new THREE.Mesh(new THREE.BufferGeometry(), zenithWedgeMat);
+  zenithWedgeMesh.renderOrder = 6;
+
+  surfaceIncidenceGroup.add(
+    surfaceMarkerDot,
+    tangentRingMesh,
+    tangentDiscMesh,
+    normalLine,
+    normalArrowCone,
+    surfaceSunRayLine,
+    zenithArcLine,
+    zenithWedgeMesh
+  );
+  surfaceIncidenceGroup.visible = false;
+  scaleGroup.add(surfaceIncidenceGroup);
+
+  const normalTipScaleLocal = new THREE.Vector3(0, 1.56, 0);
+  const zenithArcMidScaleLocal = new THREE.Vector3(0, 1.32, 0);
+  const surfaceOriginScaleLocal = new THREE.Vector3(0, 1.01, 0);
+  const _incUp = new THREE.Vector3(0, 1, 0);
+  const _incQuat = new THREE.Quaternion();
+  const _incNormal = new THREE.Vector3();
+  const _incSun = new THREE.Vector3();
+  const _incAxis = new THREE.Vector3();
+  const _incStepPt = new THREE.Vector3();
+
+  const updateSurfaceIncidence = (
+    surfaceOriginScale: THREE.Vector3,
+    normalDir: THREE.Vector3,
+    sunDirFromSurface: THREE.Vector3,
+    directSunlight: boolean
+  ) => {
+    surfaceOriginScaleLocal.copy(surfaceOriginScale);
+    _incNormal.copy(normalDir).normalize();
+    _incSun.copy(sunDirFromSurface).normalize();
+
+    const normalLen = 0.50;
+    const sunRayLen = directSunlight ? 0.50 : 0.38;
+    const arcRadius = 0.31;
+
+    // 1. Place marker & local tangent plane perpendicular to outward WGS84 normal
+    surfaceMarkerDot.position.copy(surfaceOriginScale);
+    tangentRingMesh.position.copy(surfaceOriginScale);
+    tangentRingMesh.quaternion.setFromUnitVectors(_incUp, _incNormal);
+    tangentDiscMesh.position.copy(surfaceOriginScale);
+    tangentDiscMesh.quaternion.setFromUnitVectors(_incUp, _incNormal);
+
+    // 2. Surface Normal vector line + outer arrowhead
+    const nPos = normalLine.geometry.getAttribute('position') as THREE.BufferAttribute;
+    nPos.setXYZ(0, surfaceOriginScale.x, surfaceOriginScale.y, surfaceOriginScale.z);
+    nPos.setXYZ(
+      1,
+      surfaceOriginScale.x + _incNormal.x * normalLen,
+      surfaceOriginScale.y + _incNormal.y * normalLen,
+      surfaceOriginScale.z + _incNormal.z * normalLen
+    );
+    nPos.needsUpdate = true;
+
+    normalArrowCone.position
+      .copy(surfaceOriginScale)
+      .addScaledVector(_incNormal, normalLen + 0.02);
+    normalArrowCone.quaternion.setFromUnitVectors(_incUp, _incNormal);
+    normalTipScaleLocal
+      .copy(surfaceOriginScale)
+      .addScaledVector(_incNormal, normalLen + 0.08);
+
+    // 3. Unarrowed ray from selected surface point toward the Sun
+    const sPos = surfaceSunRayLine.geometry.getAttribute('position') as THREE.BufferAttribute;
+    sPos.setXYZ(0, surfaceOriginScale.x, surfaceOriginScale.y, surfaceOriginScale.z);
+    sPos.setXYZ(
+      1,
+      surfaceOriginScale.x + _incSun.x * sunRayLen,
+      surfaceOriginScale.y + _incSun.y * sunRayLen,
+      surfaceOriginScale.z + _incSun.z * sunRayLen
+    );
+    sPos.needsUpdate = true;
+
+    if (directSunlight) {
+      surfaceSunRayMat.color.setHex(0xfde047);
+      surfaceSunRayMat.opacity = 0.92;
+      zenithArcMat.color.setHex(0xfbbf24);
+      zenithArcMat.opacity = 0.96;
+      zenithWedgeMat.color.setHex(0xf59e0b);
+      zenithWedgeMat.opacity = 0.28;
+    } else {
+      surfaceSunRayMat.color.setHex(0x94a3b8);
+      surfaceSunRayMat.opacity = 0.42;
+      zenithArcMat.color.setHex(0xfb7185);
+      zenithArcMat.opacity = 0.58;
+      zenithWedgeMat.color.setHex(0xf43f5e);
+      zenithWedgeMat.opacity = 0.14;
+    }
+
+    // 4. Curved Solar Zenith Angle arc & sector wedge between n and s
+    const dotNS = Math.max(-1, Math.min(1, _incNormal.dot(_incSun)));
+    const thetaRad = Math.acos(dotNS);
+    _incAxis.crossVectors(_incNormal, _incSun);
+    if (_incAxis.lengthSq() < 1e-8) {
+      _incAxis.set(1, 0, 0).cross(_incNormal);
+      if (_incAxis.lengthSq() < 1e-8) _incAxis.set(0, 0, 1).cross(_incNormal);
+    }
+    _incAxis.normalize();
+
+    const arcSteps = 28;
+    const arcPts: THREE.Vector3[] = [];
+    const triVerts: number[] = [];
+    const safeTheta = Math.max(0.002, thetaRad);
+
+    for (let i = 0; i <= arcSteps; i++) {
+      const t = (i / arcSteps) * safeTheta;
+      _incQuat.setFromAxisAngle(_incAxis, t);
+      _incStepPt.copy(_incNormal).applyQuaternion(_incQuat).multiplyScalar(arcRadius);
+      const pWorld = _incStepPt.clone().add(surfaceOriginScale);
+      arcPts.push(pWorld);
+      if (i > 0) {
+        const prev = arcPts[i - 1];
+        triVerts.push(
+          surfaceOriginScale.x,
+          surfaceOriginScale.y,
+          surfaceOriginScale.z,
+          prev.x,
+          prev.y,
+          prev.z,
+          pWorld.x,
+          pWorld.y,
+          pWorld.z
+        );
+      }
+    }
+
+    zenithArcLine.geometry.dispose();
+    zenithArcLine.geometry = new THREE.BufferGeometry().setFromPoints(arcPts);
+
+    zenithWedgeMesh.geometry.dispose();
+    const wedgeGeo = new THREE.BufferGeometry();
+    wedgeGeo.setAttribute('position', new THREE.Float32BufferAttribute(triVerts, 3));
+    wedgeGeo.computeVertexNormals();
+    zenithWedgeMesh.geometry = wedgeGeo;
+
+    // Label midpoint along the zenith angle arc
+    _incQuat.setFromAxisAngle(_incAxis, safeTheta * 0.5);
+    zenithArcMidScaleLocal
+      .copy(_incNormal)
+      .applyQuaternion(_incQuat)
+      .multiplyScalar(arcRadius + 0.08)
+      .add(surfaceOriginScale);
+  };
 
   const updateTiltArc = (obliquityDeg: number, ncpThree: THREE.Vector3) => {
     const up = new THREE.Vector3(0, 1, 0);
@@ -666,6 +924,11 @@ export function createEarthRig(quality: QualityLevel, maxAniso: number): EarthRi
     subsolarLatLine,
     localEclipticRing,
     sunlightVectorGroup,
+    surfaceIncidenceGroup,
+    normalTipScaleLocal,
+    zenithArcMidScaleLocal,
+    surfaceOriginScaleLocal,
+    updateSurfaceIncidence,
     updateTiltArc,
     updateReferenceCircles,
     updateHighlightedLat,
