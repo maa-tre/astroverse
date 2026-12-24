@@ -311,7 +311,7 @@ export class ObservatoryEngine {
     this.skyControls.enableDamping = !this.isSoftwareGl;
     this.skyControls.maxPolarAngle = Math.PI * 0.49;
     this.skyControls.minDistance = 6;
-    this.skyControls.maxDistance = 36;
+    this.skyControls.maxDistance = 28;
     this.skyControls.target.set(0, 2.5, 0);
     this.skyControls.enabled = false;
 
@@ -1013,7 +1013,7 @@ export class ObservatoryEngine {
     const offset = cam.position.clone().sub(target);
     offset.multiplyScalar(factor);
     const min = this.state.standOnEarthMode ? 6 : 0.08;
-    const max = this.state.standOnEarthMode ? 36 : 1200;
+    const max = this.state.standOnEarthMode ? 28 : 1200;
     const len = Math.max(min, Math.min(max, offset.length()));
     offset.setLength(len);
     cam.position.copy(target).add(offset);
