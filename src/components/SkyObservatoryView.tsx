@@ -106,11 +106,11 @@ export function SkyObservatoryView({
   const [heading, setHeading] = useState({ az: 180, alt: 20, fov: 56 });
   const [isFullscreen, setIsFullscreen] = useState(false);
 
-  // Sky view toggles — clean natural sky by default; reveal arcs/rings on demand
+  // Sky view toggles — clean sky with whisper-light translucent Sun/Moon paths by default
   const [showSkyGuides, setShowSkyGuides] = useState(false);
-  const [showTodaySunPath, setShowTodaySunPath] = useState(false);
+  const [showTodaySunPath, setShowTodaySunPath] = useState(true);
   const [showSolsticePaths, setShowSolsticePaths] = useState(false);
-  const [showMoonPath, setShowMoonPath] = useState(false);
+  const [showMoonPath, setShowMoonPath] = useState(true);
   const [showStars, setShowStars] = useState(true);
   const [useRefraction, setUseRefraction] = useState(true);
 

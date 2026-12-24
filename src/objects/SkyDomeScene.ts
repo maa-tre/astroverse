@@ -558,60 +558,90 @@ export function createSkyDomeScene(maxAniso = 4): SkyDomeRig {
   zSprite.position.set(0, R + 0.9, 0);
   guidesGroup.add(zSprite);
 
-  // Diurnal Sun path arc + markers (Sunrise, Solar Noon, Sunset)
-  const pathLine = new THREE.Line(
-    new THREE.BufferGeometry(),
-    new THREE.LineBasicMaterial({ color: 0xf59e0b, transparent: true, opacity: 0.8 })
-  );
+  // Diurnal Sun path arc + subtle markers (whisper-light, non-distracting, tucked behind hills)
+  const pathLineMat = new THREE.LineBasicMaterial({
+    color: 0xfbe3b3,
+    transparent: true,
+    opacity: 0.2,
+    depthWrite: false,
+  });
+  const pathLine = new THREE.Line(new THREE.BufferGeometry(), pathLineMat);
+  pathLine.renderOrder = 1;
   observerRoot.add(pathLine);
 
   const sunriseDot = new THREE.Mesh(
-    new THREE.SphereGeometry(0.28, 12, 12),
-    new THREE.MeshBasicMaterial({ color: 0xfbbf24 })
+    new THREE.SphereGeometry(0.18, 12, 12),
+    new THREE.MeshBasicMaterial({
+      color: 0xfcd38d,
+      transparent: true,
+      opacity: 0.32,
+      depthWrite: false,
+    })
   );
   const sunsetDot = new THREE.Mesh(
-    new THREE.SphereGeometry(0.28, 12, 12),
-    new THREE.MeshBasicMaterial({ color: 0xf97316 })
+    new THREE.SphereGeometry(0.18, 12, 12),
+    new THREE.MeshBasicMaterial({
+      color: 0xf59e6d,
+      transparent: true,
+      opacity: 0.32,
+      depthWrite: false,
+    })
   );
   const noonDot = new THREE.Mesh(
-    new THREE.SphereGeometry(0.34, 14, 14),
-    new THREE.MeshBasicMaterial({ color: 0xfef08a })
+    new THREE.SphereGeometry(0.22, 14, 14),
+    new THREE.MeshBasicMaterial({
+      color: 0xfef3c7,
+      transparent: true,
+      opacity: 0.38,
+      depthWrite: false,
+    })
   );
+  sunriseDot.renderOrder = 1;
+  sunsetDot.renderOrder = 1;
+  noonDot.renderOrder = 1;
   sunriseDot.visible = false;
   sunsetDot.visible = false;
   noonDot.visible = false;
   observerRoot.add(sunriseDot, sunsetDot, noonDot);
 
-  // Solstice comparison Sun paths
+  // Solstice comparison Sun paths (soft transparent dashed arcs)
   const juneSolsticeLine = new THREE.Line(
     new THREE.BufferGeometry(),
     new THREE.LineDashedMaterial({
-      color: 0xfbbf24,
+      color: 0xfcd38d,
       dashSize: 0.85,
-      gapSize: 0.5,
+      gapSize: 0.65,
       transparent: true,
-      opacity: 0.55,
+      opacity: 0.28,
+      depthWrite: false,
     })
   );
   const decSolsticeLine = new THREE.Line(
     new THREE.BufferGeometry(),
     new THREE.LineDashedMaterial({
-      color: 0x38bdf8,
+      color: 0x7dd3fc,
       dashSize: 0.85,
-      gapSize: 0.5,
+      gapSize: 0.65,
       transparent: true,
-      opacity: 0.55,
+      opacity: 0.28,
+      depthWrite: false,
     })
   );
+  juneSolsticeLine.renderOrder = 1;
+  decSolsticeLine.renderOrder = 1;
   juneSolsticeLine.visible = false;
   decSolsticeLine.visible = false;
   observerRoot.add(juneSolsticeLine, decSolsticeLine);
 
-  // Diurnal Moon path arc
-  const moonPathLine = new THREE.Line(
-    new THREE.BufferGeometry(),
-    new THREE.LineBasicMaterial({ color: 0x94a3b8, transparent: true, opacity: 0.55 })
-  );
+  // Diurnal Moon path arc (whisper-light translucent silver-blue)
+  const moonPathLineMat = new THREE.LineBasicMaterial({
+    color: 0xc2d4e8,
+    transparent: true,
+    opacity: 0.18,
+    depthWrite: false,
+  });
+  const moonPathLine = new THREE.Line(new THREE.BufferGeometry(), moonPathLineMat);
+  moonPathLine.renderOrder = 1;
   moonPathLine.visible = false;
   observerRoot.add(moonPathLine);
 
@@ -863,11 +893,13 @@ export function createSkyDomeScene(maxAniso = 4): SkyDomeRig {
       .normalize();
     moonMat.uniforms.uEarthshine.value = mode === 'moon' ? 0.042 : 0.018;
 
-    // Sun diurnal path arc + key point markers
+    // Sun diurnal path arc + delicate markers placed behind terrain ridge for natural horizon occlusion
     const showSunArc = (mode === 'sun' || mode === 'combined') && showTodaySunPath;
     pathLine.visible = showSunArc;
     if (showSunArc) {
-      setArcPoints(pathLine, sky.diurnalPath, R - 0.25, false);
+      // Gently calmer opacity in dark night sky so the arc never glows intrusively
+      pathLineMat.opacity = sky.altitudeDeg > 4 ? 0.22 : sky.altitudeDeg > -6 ? 0.18 : 0.14;
+      setArcPoints(pathLine, sky.diurnalPath, R + 9.4, false);
 
       let peakPt = sky.diurnalPath[0];
       let srPt: (typeof sky.diurnalPath)[number] | null = null;
@@ -883,14 +915,14 @@ export function createSkyDomeScene(maxAniso = 4): SkyDomeRig {
       }
       noonDot.visible = peakPt.altitudeDeg > -0.833;
       if (noonDot.visible) {
-        noonDot.position.copy(altAzToVec3(peakPt.altitudeDeg, peakPt.azimuthDeg, R - 0.2));
+        noonDot.position.copy(altAzToVec3(peakPt.altitudeDeg, peakPt.azimuthDeg, R + 9.3));
       }
 
       sunriseDot.visible = Boolean(srPt);
-      if (srPt) sunriseDot.position.copy(altAzToVec3(0.4, srPt.azimuthDeg, R - 0.2));
+      if (srPt) sunriseDot.position.copy(altAzToVec3(0.4, srPt.azimuthDeg, R + 9.3));
 
       sunsetDot.visible = Boolean(ssPt);
-      if (ssPt) sunsetDot.position.copy(altAzToVec3(0.4, ssPt.azimuthDeg, R - 0.2));
+      if (ssPt) sunsetDot.position.copy(altAzToVec3(0.4, ssPt.azimuthDeg, R + 9.3));
     } else {
       sunriseDot.visible = false;
       sunsetDot.visible = false;
@@ -901,14 +933,15 @@ export function createSkyDomeScene(maxAniso = 4): SkyDomeRig {
     const showSolPaths = (mode === 'sun' || mode === 'combined') && showSolsticeSunPaths;
     juneSolsticeLine.visible = showSolPaths && Boolean(junePath && junePath.length > 0);
     decSolsticeLine.visible = showSolPaths && Boolean(decPath && decPath.length > 0);
-    if (showSolPaths && junePath) setArcPoints(juneSolsticeLine, junePath, R - 0.4, true);
-    if (showSolPaths && decPath) setArcPoints(decSolsticeLine, decPath, R - 0.5, true);
+    if (showSolPaths && junePath) setArcPoints(juneSolsticeLine, junePath, R + 9.1, true);
+    if (showSolPaths && decPath) setArcPoints(decSolsticeLine, decPath, R + 9.0, true);
 
     // Moon diurnal path arc
     const showMArc = (mode === 'moon' || mode === 'combined') && showMoonPath;
     moonPathLine.visible = showMArc;
     if (showMArc) {
-      setArcPoints(moonPathLine, lunar.diurnalPath, R - 0.3, false);
+      moonPathLineMat.opacity = mode === 'combined' ? 0.16 : 0.2;
+      setArcPoints(moonPathLine, lunar.diurnalPath, R + 9.2, false);
     }
 
     applySkyPalette(sky.altitudeDeg, _sunPos, _moonPos, moonUp, mode, showStars);
@@ -931,7 +964,8 @@ export function createSkyDomeScene(maxAniso = 4): SkyDomeRig {
     sunCorona.visible = isUp;
     moonMesh.visible = false;
     pathLine.visible = true;
-    setArcPoints(pathLine, sky.diurnalPath, R - 0.25, false);
+    pathLineMat.opacity = 0.28;
+    setArcPoints(pathLine, sky.diurnalPath, R + 9.4, false);
     applySkyPalette(sky.altitudeDeg, _sunPos, _moonPos, false, 'sun', true);
   };
 
